@@ -93,6 +93,8 @@ All runtime configuration is done via environment variables. The binary loads `.
 | `FYNANCE_PORT`                   | `7433`                      | HTTP server port                                                                        |
 | `FYNANCE_HOST`                   | `127.0.0.1`                 | HTTP bind address. Set to `0.0.0.0` in Docker                                           |
 | `FYNANCE_LOG_LEVEL`              | `info`                      | Log verbosity: `trace`, `debug`, `info`, `warn`, `error`. Also respected via `RUST_LOG` |
+| `FYNANCE_LOG_FORMAT`             | `plain`                     | `plain` or `json` (one JSON object per line, spans included). Colours only when the log stream is a terminal |
+| `FYNANCE_ANTHROPIC_TIMEOUT_SECS` | `300`                       | Total time allowed for one Anthropic request, in seconds. Raise it for very large uploads |
 | `FYNANCE_ANTHROPIC_API_KEY`      | —                           | Anthropic Console API key for LLM parsing (`fynance import` / `/api/parse`). Pay-per-token. One of this or the OAuth token is required to import |
 | `FYNANCE_CLAUDE_CODE_OAUTH_TOKEN`| —                           | Claude Pro/Max subscription token (`claude setup-token`). Preferred over the API key when both are set; the API key is the fallback              |
 | `FYNANCE_IMPORT_LLM_MODEL`       | `claude-sonnet-4-6`         | Claude model used by the CSV/statement parser (Haiku can be set to cut cost)            |
@@ -459,7 +461,13 @@ curl http://localhost:7433/api/docs | jq '.components.schemas.Category'
 
 ## Logging
 
-Log output goes to stderr and is controlled by `FYNANCE_LOG_LEVEL` (or `RUST_LOG` for full `tracing` filter syntax).
+Log output goes to standard output and is controlled by `FYNANCE_LOG_LEVEL` (or `RUST_LOG` for full `tracing` filter syntax).
+
+`fynance serve` logs one `req route= method= status= ms= bytes_in=` line per request (health checks and static files at `debug`), a `parse_done` or `parse_failed` line per `/api/parse` with stage timings, and an `import_done` or `import_failed` line per import endpoint with lock-wait and database time. When the subscription token falls back to the API key it logs `provider_fallback from=subscription to=api_key`. Set `FYNANCE_LOG_FORMAT=json` for machine-readable output.
+
+```bash
+docker logs --since 1h fynance 2>&1 | grep -E 'parse_done|parse_failed|import_done|import_failed|req '
+```
 
 ```bash
 # More verbose
