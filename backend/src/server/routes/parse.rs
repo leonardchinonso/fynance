@@ -9,6 +9,7 @@ use axum::extract::{Multipart, Path, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::Stream;
 use tokio_stream::StreamExt;
+use tracing::Instrument;
 
 use crate::importers::document_parser::{
     DocumentInput, FileFormat, ParseHints, ParseMode, PipelineOutcome, build_multi_preview,
@@ -75,6 +76,97 @@ fn register_progress(state: &AppState, parse_id: Option<&String>) -> Option<Prog
 
         tx
     })
+}
+
+fn elapsed_ms(since: std::time::Instant) -> u64 {
+    since.elapsed().as_millis() as u64
+}
+
+fn label_or_dash(value: Option<&str>) -> &str {
+    value.filter(|v| !v.is_empty()).unwrap_or("-")
+}
+
+/// Stage timings and totals for one parse, emitted as a single `parse_done`
+/// or `parse_failed` line so interleaved parallel parses can be told apart.
+struct ParseTrace {
+    parse_id: String,
+    account: String,
+    stage: &'static str,
+    files: usize,
+    bytes: usize,
+    preprocess_ms: u64,
+    db_ctx_ms: u64,
+    llm_ms: u64,
+    post_ms: u64,
+    tokens_in: u64,
+    tokens_out: u64,
+    rows: usize,
+    cost: String,
+}
+
+impl ParseTrace {
+    fn new(request: &ParseRequest) -> Self {
+        Self {
+            parse_id: label_or_dash(request.parse_id.as_deref()).to_string(),
+            account: label_or_dash(
+                request
+                    .account_id
+                    .as_deref()
+                    .or(request.profile_id.as_deref()),
+            )
+            .to_string(),
+            stage: "validate",
+            files: request.files.len(),
+            bytes: request.files.iter().map(|(_, b)| b.len()).sum(),
+            preprocess_ms: 0,
+            db_ctx_ms: 0,
+            llm_ms: 0,
+            post_ms: 0,
+            tokens_in: 0,
+            tokens_out: 0,
+            rows: 0,
+            cost: "0".to_string(),
+        }
+    }
+
+    fn record_preview(&mut self, preview: &IngestionPreview) {
+        let price = &preview.metadata.estimated_price;
+        self.tokens_in = price.calls.iter().map(|c| c.input_tokens).sum();
+        self.tokens_out = price.calls.iter().map(|c| c.output_tokens).sum();
+        self.rows = preview.transactions.count
+            + preview.holdings.count
+            + preview.investments.count
+            + preview.tax_documents.as_ref().map_or(0, |t| t.count);
+        self.cost = price.total.to_string();
+    }
+
+    fn log_done(&self) {
+        tracing::info!(
+            parse_id = %self.parse_id,
+            account = %self.account,
+            files = self.files,
+            bytes = self.bytes,
+            preprocess_ms = self.preprocess_ms,
+            db_ctx_ms = self.db_ctx_ms,
+            llm_ms = self.llm_ms,
+            post_ms = self.post_ms,
+            tokens_in = self.tokens_in,
+            tokens_out = self.tokens_out,
+            rows = self.rows,
+            cost = %self.cost,
+            "parse_done"
+        );
+    }
+
+    fn log_failed(&self, error: &AppError) {
+        tracing::warn!(
+            parse_id = %self.parse_id,
+            account = %self.account,
+            stage = self.stage,
+            code = error.code_str(),
+            "parse_failed"
+        );
+    }
 }
 
 // ── POST /api/parse ─────────────────────────────────────────────────────────
@@ -196,6 +288,62 @@ pub async fn parse_documents(
         "parse: multipart loop complete"
     );
 
+    let span = tracing::info_span!(
+        "parse",
+        parse_id = label_or_dash(parse_id.as_deref()),
+        account = label_or_dash(account_id.as_deref().or(profile_id.as_deref())),
+    );
+    let request = ParseRequest {
+        files,
+        account_id,
+        profile_id,
+        hints,
+        parse_id,
+    };
+    parse_uploaded(state, request, route_started)
+        .instrument(span)
+        .await
+        .map(Json)
+}
+
+/// Everything the multipart form carried, once it has been read in full.
+struct ParseRequest {
+    files: Vec<(String, Vec<u8>)>,
+    account_id: Option<String>,
+    profile_id: Option<String>,
+    hints: Option<ParseHints>,
+    parse_id: Option<String>,
+}
+
+/// Runs the parse and emits the single `parse_done` or `parse_failed` line.
+async fn parse_uploaded(
+    state: AppState,
+    request: ParseRequest,
+    route_started: std::time::Instant,
+) -> Result<IngestionPreview, AppError> {
+    let mut trace = ParseTrace::new(&request);
+    let result = parse_uploaded_inner(state, &mut trace, request, route_started).await;
+    match &result {
+        Ok(_) => trace.log_done(),
+        Err(e) => trace.log_failed(e),
+    }
+    result
+}
+
+async fn parse_uploaded_inner(
+    state: AppState,
+    trace: &mut ParseTrace,
+    request: ParseRequest,
+    route_started: std::time::Instant,
+) -> Result<IngestionPreview, AppError> {
+    let ParseRequest {
+        files,
+        account_id,
+        profile_id,
+        hints,
+        parse_id,
+    } = request;
+
     if files.is_empty() {
         tracing::warn!("parse: rejecting — no files in request");
         return Err(AppError::bad_request(
@@ -226,14 +374,14 @@ pub async fn parse_documents(
     if let (true, Some(hints)) = (wants_tax, hints.as_ref()) {
         return run_tax_documents_path(
             state,
+            trace,
             files,
             profile_id,
             hints.clone(),
             parse_id,
             route_started,
         )
-        .await
-        .map(Json);
+        .await;
     }
 
     let account_id = account_id.ok_or_else(|| {
@@ -295,6 +443,8 @@ pub async fn parse_documents(
     );
 
     // Build DocumentInputs (detect format, preprocess Excel/PDF)
+    trace.stage = "preprocess";
+    let preprocess_started = std::time::Instant::now();
     let mut documents: Vec<DocumentInput> = Vec::new();
     for (filename, raw_bytes) in files {
         let doc = crate::importers::format_detection::preprocess_file(&filename, raw_bytes)
@@ -313,10 +463,13 @@ pub async fn parse_documents(
         );
         documents.push(doc);
     }
+    trace.preprocess_ms = elapsed_ms(preprocess_started);
 
     // Look up account (need institution for pipeline) and resolve its profile
     // name(s) so unified mode can recognise transfers to the holder's own other
     // accounts as self-transfers rather than money to other people.
+    trace.stage = "db_ctx";
+    let db_ctx_started = std::time::Instant::now();
     let (account, account_holder_names) = {
         let db = state.db();
         let account = db.get_account_by_id(&account_id)?.ok_or_else(|| {
@@ -338,6 +491,7 @@ pub async fn parse_documents(
             .collect();
         (account, names)
     };
+    trace.db_ctx_ms += elapsed_ms(db_ctx_started);
 
     // Create the LLM provider (reads FYNANCE_PARSE_PROVIDER from env). The
     // credential is chosen by hints.auth() (default: prefer the subscription
@@ -360,8 +514,9 @@ pub async fn parse_documents(
 
     // ── Unified mode dispatch ───────────────────────────────────────────────
     if hints.mode() == ParseMode::Unified {
-        let result = run_unified_path(
+        return run_unified_path(
             state,
+            trace,
             hints,
             documents,
             account_id,
@@ -372,10 +527,11 @@ pub async fn parse_documents(
             progress_tx.clone(),
         )
         .await;
-        return result.map(Json);
     }
 
     // Run the multi-file LLM pipeline (split mode)
+    trace.stage = "llm";
+    let llm_started = std::time::Instant::now();
     let pipeline_result = run_multi_file_pipeline(
         &documents,
         &hints,
@@ -395,11 +551,13 @@ pub async fn parse_documents(
         provider_err_to_app_error(e)
     })?;
     let elapsed = start.elapsed().as_millis() as u64;
+    trace.llm_ms = elapsed_ms(llm_started);
 
     // If clarification needed, return early
     if let PipelineOutcome::NeedsClarification(mut preview) = pipeline_result {
         preview.metadata.processing_time_ms = elapsed;
-        return Ok(Json(*preview));
+        trace.record_preview(&preview);
+        return Ok(*preview);
     }
 
     // Extract successful result
@@ -418,6 +576,8 @@ pub async fn parse_documents(
     );
 
     // Store the source documents and run deduplication (needs DB, synchronous).
+    trace.stage = "post";
+    let post_started = std::time::Instant::now();
     let preview = {
         let db = state.db();
         let (doc_map, all_doc_ids, doc_summaries) =
@@ -437,6 +597,8 @@ pub async fn parse_documents(
         preview.documents = doc_summaries;
         preview
     };
+    trace.post_ms = elapsed_ms(post_started);
+    trace.record_preview(&preview);
 
     emit_progress(
         &progress_tx,
@@ -454,7 +616,7 @@ pub async fn parse_documents(
         cost_usd = %preview.metadata.estimated_price.total,
         "parse: split-mode response shipped"
     );
-    Ok(Json(preview))
+    Ok(preview)
 }
 
 // ── Unified-mode dispatch ────────────────────────────────────────────────────
@@ -462,6 +624,7 @@ pub async fn parse_documents(
 #[allow(clippy::too_many_arguments)]
 async fn run_unified_path(
     state: AppState,
+    trace: &mut ParseTrace,
     hints: ParseHints,
     documents: Vec<DocumentInput>,
     account_id: String,
@@ -485,6 +648,7 @@ async fn run_unified_path(
     );
 
     // Build UnifiedContext: active leaf categories + last open holdings.
+    let ctx_started = std::time::Instant::now();
     let ctx = {
         let db = state.db();
         let category_tree = db.get_categories_tree().unwrap_or_default();
@@ -500,6 +664,7 @@ async fn run_unified_path(
             account_holder_names,
         }
     };
+    trace.db_ctx_ms += elapsed_ms(ctx_started);
 
     tracing::info!(
         files = documents.len(),
@@ -542,6 +707,7 @@ async fn run_unified_path(
         None => provider,
     };
 
+    trace.stage = "llm";
     let llm_started = std::time::Instant::now();
     let unified = unified_extract_all(
         &files,
@@ -566,6 +732,7 @@ async fn run_unified_path(
         );
         provider_err_to_app_error(e)
     })?;
+    trace.llm_ms = elapsed_ms(llm_started);
 
     tracing::info!(
         model = %unified.call.model,
@@ -611,6 +778,8 @@ async fn run_unified_path(
         calls: vec![cost],
     };
 
+    trace.stage = "post";
+    let post_started = std::time::Instant::now();
     let mut preview = {
         let db = state.db();
         let (doc_map, all_doc_ids, doc_summaries) =
@@ -633,6 +802,8 @@ async fn run_unified_path(
 
     // Attach any unified-parser notes (e.g. "dropped N unsolicited entries").
     preview.metadata.notes.extend(unified_notes);
+    trace.post_ms = elapsed_ms(post_started);
+    trace.record_preview(&preview);
 
     emit_progress(
         &progress_tx,
@@ -660,6 +831,7 @@ const TAX_DOCUMENT_EXTENSIONS: [&str; 6] = ["pdf", "png", "jpg", "jpeg", "webp",
 /// Payslips and P60s: no account, one LLM call per file, a profile instead.
 async fn run_tax_documents_path(
     state: AppState,
+    trace: &mut ParseTrace,
     files: Vec<(String, Vec<u8>)>,
     profile_id: Option<String>,
     hints: ParseHints,
@@ -720,6 +892,8 @@ async fn run_tax_documents_path(
             task_id: None,
         },
     );
+    trace.stage = "preprocess";
+    let preprocess_started = std::time::Instant::now();
     let mut documents: Vec<DocumentInput> = Vec::new();
     for (filename, raw_bytes) in files {
         let doc = crate::importers::format_detection::preprocess_file(&filename, raw_bytes)
@@ -731,6 +905,7 @@ async fn run_tax_documents_path(
             })?;
         documents.push(doc);
     }
+    trace.preprocess_ms = elapsed_ms(preprocess_started);
 
     let provider = create_provider_with_auth(hints.auth())
         .map_err(|e| AppError::bad_request(e.to_string(), "provider_config"))?;
@@ -744,6 +919,8 @@ async fn run_tax_documents_path(
         },
     );
 
+    trace.stage = "llm";
+    let llm_started = std::time::Instant::now();
     let per_file = extract_tax_files(
         &documents,
         provider,
@@ -762,6 +939,7 @@ async fn run_tax_documents_path(
         );
         provider_err_to_app_error(e)
     })?;
+    trace.llm_ms = elapsed_ms(llm_started);
 
     for (doc, (_, call)) in documents.iter().zip(&per_file) {
         if call.stop_reason.as_deref() == Some("max_tokens") {
@@ -789,6 +967,8 @@ async fn run_tax_documents_path(
         .map(|(_, call)| parser_call_cost("tax_documents", call))
         .collect();
     let parsed = per_file.into_iter().map(|(p, _)| p).collect();
+    trace.stage = "post";
+    let post_started = std::time::Instant::now();
     let preview = {
         let db = state.db();
         finish_tax_preview(
@@ -800,6 +980,8 @@ async fn run_tax_documents_path(
             start.elapsed().as_millis() as u64,
         )?
     };
+    trace.post_ms = elapsed_ms(post_started);
+    trace.record_preview(&preview);
 
     emit_progress(
         &progress_tx,
@@ -1177,6 +1359,48 @@ fn build_holdings_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(
+        parse_id: Option<&str>,
+        account_id: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> ParseRequest {
+        ParseRequest {
+            files: vec![("a.csv".into(), vec![0; 10]), ("b.csv".into(), vec![0; 5])],
+            account_id: account_id.map(str::to_string),
+            profile_id: profile_id.map(str::to_string),
+            hints: None,
+            parse_id: parse_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn parse_trace_labels_missing_ids_with_a_dash() {
+        let trace = ParseTrace::new(&request(None, None, None));
+        assert_eq!(
+            (trace.parse_id.as_str(), trace.account.as_str()),
+            ("-", "-")
+        );
+        assert_eq!((trace.files, trace.bytes), (2, 15));
+        assert_eq!(trace.stage, "validate");
+    }
+
+    #[test]
+    fn parse_trace_uses_the_profile_when_there_is_no_account() {
+        let trace = ParseTrace::new(&request(Some("p1"), None, Some("leo")));
+        assert_eq!(
+            (trace.parse_id.as_str(), trace.account.as_str()),
+            ("p1", "leo")
+        );
+        let trace = ParseTrace::new(&request(Some("p1"), Some("monzo"), Some("leo")));
+        assert_eq!(trace.account, "monzo");
+    }
+
+    #[test]
+    fn empty_label_counts_as_missing() {
+        assert_eq!(label_or_dash(Some("")), "-");
+        assert_eq!(label_or_dash(Some("x")), "x");
+    }
 
     fn summary_row(
         account_id: &str,

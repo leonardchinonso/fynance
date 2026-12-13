@@ -272,6 +272,23 @@ pub struct AnthropicProvider {
     progress: Option<(ProgressTx, Option<String>)>,
 }
 
+const ANTHROPIC_DEFAULT_TIMEOUT_SECS: u64 = 300;
+
+/// Total request timeout for the Anthropic HTTP client, from
+/// `FYNANCE_ANTHROPIC_TIMEOUT_SECS` (default 300). The timeout covers the whole
+/// streamed response, so it caps how long the model may spend writing output.
+fn anthropic_timeout_secs(raw: Option<&str>) -> Result<u64> {
+    let Some(raw) = raw else {
+        return Ok(ANTHROPIC_DEFAULT_TIMEOUT_SECS);
+    };
+    match raw.trim().parse::<u64>() {
+        Ok(secs) if secs > 0 => Ok(secs),
+        _ => Err(anyhow!(
+            "FYNANCE_ANTHROPIC_TIMEOUT_SECS must be a positive whole number of seconds, got '{raw}'"
+        )),
+    }
+}
+
 impl AnthropicProvider {
     /// Build with a Console API key from `FYNANCE_ANTHROPIC_API_KEY`
     /// (pay-per-token billing).
@@ -317,9 +334,14 @@ impl AnthropicProvider {
         let advanced_model = std::env::var("FYNANCE_PARSE_PDF_MODEL")
             .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
 
+        let timeout_secs = anthropic_timeout_secs(
+            std::env::var("FYNANCE_ANTHROPIC_TIMEOUT_SECS")
+                .ok()
+                .as_deref(),
+        )?;
         let client = Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(300))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .build()
             .map_err(|e| anyhow!("failed to build HTTP client: {e}"))?;
 
@@ -2857,6 +2879,25 @@ fn should_fall_back(err: &ProviderError) -> bool {
     )
 }
 
+/// Short reason for the fallback line: the HTTP status class that triggered it.
+fn fallback_reason(err: &ProviderError) -> &'static str {
+    match err {
+        ProviderError::AuthRejected(_) => "auth_rejected_401_403",
+        ProviderError::RateLimit { .. } => "rate_limited_429",
+        _ => "other",
+    }
+}
+
+fn log_fallback(err: &ProviderError) {
+    tracing::warn!(
+        from = "subscription",
+        to = "api_key",
+        reason = fallback_reason(err),
+        error = %err,
+        "provider_fallback"
+    );
+}
+
 #[async_trait]
 impl LlmProvider for FallbackProvider {
     async fn chat_with_tools(
@@ -2881,7 +2922,7 @@ impl LlmProvider for FallbackProvider {
             .await
         {
             Err(e) if should_fall_back(&e) => {
-                tracing::warn!(error = %e, "subscription provider failed; retrying with API key");
+                log_fallback(&e);
                 self.fallback
                     .chat_with_tools(
                         system_prompt,
@@ -2919,7 +2960,7 @@ impl LlmProvider for FallbackProvider {
             .await
         {
             Err(e) if should_fall_back(&e) => {
-                tracing::warn!(error = %e, "subscription provider failed; retrying with API key");
+                log_fallback(&e);
                 self.fallback
                     .chat_with_pdf_and_tools(
                         system_prompt,
@@ -2957,7 +2998,7 @@ impl LlmProvider for FallbackProvider {
             .await
         {
             Err(e) if should_fall_back(&e) => {
-                tracing::warn!(error = %e, "subscription provider failed; retrying with API key");
+                log_fallback(&e);
                 self.fallback
                     .chat_with_files_and_tools(
                         system_prompt,
@@ -3181,6 +3222,35 @@ mod tests {
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
         assert!(msg.contains("Unknown FYNANCE_PARSE_PROVIDER"), "got: {msg}");
+    }
+
+    #[test]
+    fn anthropic_timeout_defaults_to_300_seconds() {
+        assert_eq!(anthropic_timeout_secs(None).unwrap(), 300);
+    }
+
+    #[test]
+    fn anthropic_timeout_reads_a_custom_value() {
+        assert_eq!(anthropic_timeout_secs(Some(" 900 ")).unwrap(), 900);
+    }
+
+    #[test]
+    fn anthropic_timeout_rejects_garbage_and_zero() {
+        for raw in ["soon", "", "-5", "0", "1.5"] {
+            let msg = anthropic_timeout_secs(Some(raw)).unwrap_err().to_string();
+            assert!(msg.contains("FYNANCE_ANTHROPIC_TIMEOUT_SECS"), "got: {msg}");
+        }
+    }
+
+    #[test]
+    fn fallback_reason_names_the_triggering_status() {
+        let auth = ProviderError::AuthRejected("bad token".into());
+        let limited = ProviderError::RateLimit {
+            retry_after: None,
+            detail: "slow down".into(),
+        };
+        assert_eq!(fallback_reason(&auth), "auth_rejected_401_403");
+        assert_eq!(fallback_reason(&limited), "rate_limited_429");
     }
 
     #[test]

@@ -27,7 +27,7 @@ fn main() -> Result<()> {
             EnvFilter::try_new(level)
         })
         .unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    fynance::logging::init(filter);
 
     let cli = Cli::parse();
 
