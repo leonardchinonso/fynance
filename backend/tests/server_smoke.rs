@@ -262,3 +262,66 @@ async fn second_same_key_investment_post_is_409_whatever_the_time() {
     let events: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(events.as_array().map(|a| a.len()), Some(1));
 }
+
+/// `GET /api/transactions` filters on `accounts`; a caller that sends
+/// `account_id` (what the rest of the API calls it) must get that account's
+/// rows only, not every account's.
+#[tokio::test]
+async fn transactions_list_filters_by_account_id_alias() {
+    let (app, db) = test_router();
+    {
+        let db = db.lock().unwrap();
+        db.create_profile("alice", "Alice").unwrap();
+    }
+    for id in ["acc-a", "acc-b"] {
+        let response = app
+            .clone()
+            .oneshot(request_json(
+                Method::POST,
+                "/api/accounts",
+                serde_json::json!({
+                    "id": id,
+                    "name": id,
+                    "institution": "TestBank",
+                    "type": "checking",
+                    "profile_ids": ["alice"],
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .clone()
+            .oneshot(request_json(
+                Method::POST,
+                "/api/transactions/import",
+                serde_json::json!({
+                    "account_id": id,
+                    "transactions": [{
+                        "date": "2026-03-01T00:00:00",
+                        "description": format!("Shop {id}"),
+                        "amount": "-5.00",
+                        "currency": "GBP",
+                    }],
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let count = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request(Method::GET, uri)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            page["total"].as_u64().unwrap()
+        }
+    };
+    assert_eq!(count("/api/transactions").await, 2);
+    assert_eq!(count("/api/transactions?accounts=acc-a").await, 1);
+    assert_eq!(count("/api/transactions?account_id=acc-a").await, 1);
+    assert_eq!(count("/api/transactions?account=acc-b").await, 1);
+}

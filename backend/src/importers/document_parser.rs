@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 use ts_rs::TS;
 
 use crate::importers::llm_parser::StatementParser;
+use crate::importers::parse_guards;
 use crate::importers::pdf_parser::{
     PdfHoldingsParser, PdfInvestmentsParser, PdfPeriodicHoldingsParser, PdfStatementParser,
 };
@@ -357,7 +358,7 @@ pub fn build_multi_preview(
     let known_holdings = load_known_holdings(db, account_id);
 
     let holdings_result = if !extraction.holdings.is_empty() {
-        let holdings_with_account: Vec<Holding> = extraction
+        let mut holdings_with_account: Vec<Holding> = extraction
             .holdings
             .into_iter()
             .map(|mut h| {
@@ -372,9 +373,37 @@ pub fn build_multi_preview(
             })
             .collect();
 
+        let unreconciled = parse_guards::unreconciled_derived_balances(
+            &holdings_with_account,
+            &extraction.transactions,
+            &db.balance_anchors(account_id).unwrap_or_default(),
+        );
+        if !unreconciled.is_empty() {
+            let dropped: std::collections::HashSet<usize> =
+                unreconciled.iter().map(|(i, _)| *i).collect();
+            notes.extend(unreconciled.into_iter().map(|(_, note)| note));
+            let mut index = 0;
+            holdings_with_account.retain(|_| {
+                index += 1;
+                !dropped.contains(&(index - 1))
+            });
+        }
+
         let mut previews = db.dry_run_holdings(account_id, &holdings_with_account)?;
+        let mut kept_stored = 0;
         for (p, h) in previews.iter_mut().zip(holdings_with_account.iter()) {
             p.source_document_ids = h.source_document_ids.clone();
+            // A computed figure never overwrites a stored one: it would turn a
+            // correct snapshot into a guess.
+            if p.derived && p.status == "modify" {
+                p.status = "duplicate".to_string();
+                kept_stored += 1;
+            }
+        }
+        if kept_stored > 0 {
+            notes.push(format!(
+                "kept the stored value on {kept_stored} snapshot(s) where the parse only computed a different one (see existing_value on each row)"
+            ));
         }
 
         let rows_new = previews.iter().filter(|p| p.status == "new").count();
@@ -461,9 +490,10 @@ pub fn build_multi_preview(
                 date: r.date.clone(),
                 quantity: r.quantity.clone(),
                 price_per_share: r.price_per_share.clone(),
-                fee: Some(r.fee.clone()),
+                fee: parse_guards::payload_fee(&r.event_type, &r.fee),
                 currency: r.currency.clone(),
-                fee_currency: r.fee_currency.clone(),
+                fee_currency: parse_guards::payload_fee(&r.event_type, &r.fee)
+                    .and(r.fee_currency.clone()),
                 notes: r.notes.clone(),
                 source_document_ids: inv_source_ids[i].clone(),
             })
@@ -490,6 +520,25 @@ pub fn build_multi_preview(
     };
 
     // ── Assemble ────────────────────────────────────────────────────────────
+
+    if investments_result.count > 0
+        && investments_result
+            .rows
+            .iter()
+            .all(|r| r.status == TransactionPreviewStatus::Error)
+    {
+        notes.push(format!(
+            "all {} investment rows failed validation, so nothing would be imported (first reason: {})",
+            investments_result.count,
+            investments_result.rows[0].error_reason.as_deref().unwrap_or("unknown")
+        ));
+    }
+    if tx_result.count > 0 && tx_result.errors == tx_result.count {
+        notes.push(format!(
+            "all {} transaction rows failed validation, so nothing would be imported",
+            tx_result.count
+        ));
+    }
 
     let fallbacks = attribution_fallbacks.get();
     if fallbacks > 0 {
@@ -956,15 +1005,16 @@ fn convert_holding_row(
         }
     };
 
-    let as_of = row
+    let as_of = match row
         .as_of
         .as_deref()
-        .and_then(|s| {
-            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                .ok()
-                .and_then(|d| d.and_hms_opt(23, 59, 59))
-        })
-        .unwrap_or(now);
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => now,
+        Some(raw) => parse_snapshot_date(raw)
+            .ok_or_else(|| anyhow!("invalid as_of '{raw}' for {}", row.symbol))?,
+    };
 
     Ok(Some(Holding {
         account_id: String::new(),
@@ -983,6 +1033,15 @@ fn convert_holding_row(
         source_document_ids: Vec::new(),
         source_file: row.source_file.clone(),
     }))
+}
+
+/// A snapshot's `as_of`: a date, or a datetime of which only the day counts.
+/// Snapshots sit at the end of their day.
+fn parse_snapshot_date(raw: &str) -> Option<chrono::NaiveDateTime> {
+    let day = raw.get(..10).unwrap_or(raw);
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(23, 59, 59))
 }
 
 fn parse_holding_type_fuzzy(s: &str) -> HoldingType {
@@ -1287,6 +1346,278 @@ mod tests {
             0,
             "row with no value and no price should be skipped"
         );
+    }
+
+    fn guard_test_db() -> (Db, tempfile::NamedTempFile) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let db = Db::open(file.path()).unwrap();
+        db.create_account(&crate::model::Account {
+            id: "acct".to_string(),
+            name: "Test".to_string(),
+            institution: "Test Bank".to_string(),
+            account_type: crate::model::AccountType::Checking,
+            currency: "GBP".to_string(),
+            balance: None,
+            balance_date: None,
+            is_active: true,
+            notes: None,
+            profile_ids: vec!["default".to_string()],
+            is_stale: None,
+            is_available: true,
+        })
+        .unwrap();
+        (db, file)
+    }
+
+    fn cash_snapshot(value: &str, day: &str, derived: bool) -> Holding {
+        Holding {
+            account_id: "acct".to_string(),
+            symbol: "_CASH".to_string(),
+            name: "Cash".to_string(),
+            holding_type: HoldingType::Cash,
+            quantity: Decimal::ZERO,
+            price_per_unit: None,
+            value: value.parse().unwrap(),
+            currency: "GBP".to_string(),
+            as_of: chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+                .unwrap()
+                .and_hms_opt(23, 59, 59)
+                .unwrap(),
+            short_name: None,
+            sub_account: None,
+            is_closed: false,
+            derived,
+            source_document_ids: Vec::new(),
+            source_file: None,
+        }
+    }
+
+    fn statement_row(date: &str, amount: &str) -> UnifiedStatementRow {
+        UnifiedStatementRow {
+            date: chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").unwrap(),
+            description: "Row".to_string(),
+            amount: amount.parse().unwrap(),
+            currency: "GBP".to_string(),
+            fitid: None,
+            category: None,
+            merchant: None,
+            counterparty: None,
+            transaction_type: None,
+            balance_after: None,
+            notes: None,
+            reference: None,
+            row_confidence: 0.95,
+            category_id: None,
+            category_confidence: None,
+            source_file: None,
+        }
+    }
+
+    fn preview_of(db: &Db, extraction: ExtractionResult) -> IngestionPreview {
+        build_multi_preview(
+            extraction,
+            "acct",
+            "Test Bank",
+            1,
+            db,
+            0,
+            &std::collections::HashMap::new(),
+            &[],
+        )
+        .unwrap()
+    }
+
+    fn extraction_of(
+        transactions: Vec<UnifiedStatementRow>,
+        holdings: Vec<Holding>,
+        investments: Vec<ParsedInvestmentRow>,
+    ) -> ExtractionResult {
+        ExtractionResult {
+            transactions,
+            holdings,
+            investments,
+            detected_bank: BankFormat::Unknown,
+            detection_confidence: 1.0,
+            calls: vec![],
+        }
+    }
+
+    fn event_row(event_type: &str, fee: &str) -> ParsedInvestmentRow {
+        ParsedInvestmentRow {
+            event_type: event_type.to_string(),
+            symbol: "PLTR".to_string(),
+            date: "2026-12-08T00:00:00".to_string(),
+            quantity: "135".to_string(),
+            price_per_share: "184.42".to_string(),
+            total_value: None,
+            fee: fee.to_string(),
+            currency: "USD".to_string(),
+            fee_currency: Some("USD".to_string()),
+            notes: None,
+            row_confidence: 0.95,
+            source_file: None,
+        }
+    }
+
+    #[test]
+    fn a_zero_fee_is_sent_as_no_fee_for_transfers_and_vests_only() {
+        let (db, _file) = guard_test_db();
+        let preview = preview_of(
+            &db,
+            extraction_of(
+                vec![],
+                vec![],
+                vec![
+                    event_row("transfer", "0"),
+                    event_row("vest", "0.00"),
+                    event_row("buy", "0"),
+                ],
+            ),
+        );
+        let events = preview.investments.payload.unwrap().events;
+        assert_eq!(events[0].fee, None);
+        assert_eq!(events[0].fee_currency, None);
+        assert_eq!(events[1].fee, None);
+        assert_eq!(events[2].fee.as_deref(), Some("0"));
+        assert_eq!(events[2].fee_currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn a_batch_where_every_event_is_an_error_says_so() {
+        let (db, _file) = guard_test_db();
+        let mut bad = event_row("buy", "0");
+        bad.date = "10th December".to_string();
+        let preview = preview_of(&db, extraction_of(vec![], vec![], vec![bad.clone(), bad]));
+        assert_eq!(preview.investments.rows.len(), 2);
+        assert!(
+            preview
+                .metadata
+                .notes
+                .iter()
+                .any(|n| n.contains("all 2 investment rows failed validation")),
+            "{:?}",
+            preview.metadata.notes
+        );
+
+        let preview = preview_of(
+            &db,
+            extraction_of(vec![], vec![], vec![event_row("buy", "0")]),
+        );
+        assert!(preview.metadata.notes.is_empty());
+    }
+
+    #[test]
+    fn a_computed_balance_never_overwrites_a_stored_one() {
+        let (db, _file) = guard_test_db();
+        db.upsert_holdings("acct", &[cash_snapshot("5138.16", "2026-09-30", false)])
+            .unwrap();
+        let preview = preview_of(
+            &db,
+            extraction_of(
+                vec![],
+                vec![cash_snapshot("5137.16", "2026-09-30", true)],
+                vec![],
+            ),
+        );
+        let row = &preview.holdings.rows[0];
+        assert_eq!(row.status, "duplicate");
+        assert_eq!(row.existing_value.as_deref(), Some("5138.16"));
+        assert!(preview.holdings.payload.unwrap().holdings.is_empty());
+        assert!(
+            preview
+                .metadata
+                .notes
+                .iter()
+                .any(|n| n.contains("kept the stored value"))
+        );
+
+        let preview = preview_of(
+            &db,
+            extraction_of(
+                vec![],
+                vec![cash_snapshot("5137.16", "2026-09-30", false)],
+                vec![],
+            ),
+        );
+        assert_eq!(
+            preview.holdings.rows[0].status, "modify",
+            "a balance read from a document can still correct a stored one"
+        );
+    }
+
+    #[test]
+    fn a_derived_balance_that_does_not_reconcile_is_dropped_with_the_figure_it_should_be() {
+        let (db, _file) = guard_test_db();
+        db.upsert_holdings("acct", &[cash_snapshot("5022.89", "2026-11-11", false)])
+            .unwrap();
+        let transactions = vec![
+            statement_row("2026-11-12T00:00:00", "11377.65"),
+            statement_row("2026-11-25T00:00:00", "-6500"),
+            statement_row("2026-12-01T00:00:00", "-1"),
+        ];
+        let preview = preview_of(
+            &db,
+            extraction_of(
+                transactions.clone(),
+                vec![
+                    cash_snapshot("9899.54", "2026-11-30", true),
+                    cash_snapshot("5000", "2026-12-31", false),
+                ],
+                vec![],
+            ),
+        );
+        assert_eq!(
+            preview.holdings.rows.len(),
+            1,
+            "the unreconciled row is gone"
+        );
+        assert_eq!(preview.holdings.rows[0].as_of, "2026-12-31T23:59:59");
+        assert!(
+            preview.metadata.notes.iter().any(|n| n.contains("9900.54")),
+            "{:?}",
+            preview.metadata.notes
+        );
+
+        let preview = preview_of(
+            &db,
+            extraction_of(
+                transactions,
+                vec![cash_snapshot("9900.54", "2026-11-30", true)],
+                vec![],
+            ),
+        );
+        assert_eq!(preview.holdings.rows.len(), 1);
+        assert_eq!(preview.holdings.rows[0].status, "new");
+    }
+
+    #[test]
+    fn a_snapshot_date_that_cannot_be_read_is_an_error_not_today() {
+        let row = |as_of: &str| super::super::holdings_parser::ParsedHoldingRow {
+            symbol: "_CASH".to_string(),
+            name: "Cash".to_string(),
+            holding_type: "cash".to_string(),
+            quantity: "0".to_string(),
+            price_per_unit: None,
+            value: Some("10".to_string()),
+            currency: "GBP".to_string(),
+            sub_account: None,
+            as_of: Some(as_of.to_string()),
+            row_confidence: 0.9,
+            derived: false,
+            source_file: None,
+        };
+        let parsed = ParsedHoldings {
+            detection_confidence: 1.0,
+            rows: vec![
+                row("2026-11-30"),
+                row("2026-11-30T00:00:00"),
+                row("last Friday"),
+            ],
+        };
+        let (holdings, notes) = convert_parsed_holdings_lenient(&parsed);
+        assert_eq!(holdings.len(), 2);
+        assert_eq!(holdings[1].as_of.to_string(), "2026-11-30 23:59:59");
+        assert!(notes[0].contains("invalid as_of 'last Friday'"));
     }
 
     /// The web UI finds a preview row's payload entry by counting the non-error

@@ -700,7 +700,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                     "parameters": [
                         { "name": "start", "in": "query", "schema": { "type": "string", "format": "date" }, "description": "Start date (YYYY-MM-DD)." },
                         { "name": "end", "in": "query", "schema": { "type": "string", "format": "date" }, "description": "End date (YYYY-MM-DD)." },
-                        { "name": "accounts", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated account ids to include." },
+                        { "name": "accounts", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated account ids to include. `account_id` and `account` are accepted as aliases." },
                         { "name": "categories", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated category ids to include." },
                         { "name": "category_types", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated category_type values to include." },
                         { "name": "search", "in": "query", "schema": { "type": "string" }, "description": "Free-text search over description / merchant." },
@@ -773,7 +773,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                     "parameters": [
                         { "name": "start", "in": "query", "schema": { "type": "string", "format": "date" }, "description": "Start date (YYYY-MM-DD)." },
                         { "name": "end", "in": "query", "schema": { "type": "string", "format": "date" }, "description": "End date (YYYY-MM-DD)." },
-                        { "name": "accounts", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated account ids." },
+                        { "name": "accounts", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated account ids. `account_id` and `account` are accepted as aliases." },
                         { "name": "categories", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated category ids." },
                         { "name": "category_types", "in": "query", "schema": { "type": "string" }, "description": "Comma-separated category_type values." },
                         { "name": "profile_id", "in": "query", "schema": { "type": "string" }, "description": "Filter by profile." },

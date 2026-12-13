@@ -113,6 +113,7 @@ All runtime configuration is done via environment variables. The binary loads `.
 | `FYNANCE_PDF_EXTRACT_ARGS`       | unset (none)                | Extra tool arguments as a JSON array of strings, e.g. `["--dpi","150"]`                |
 | `FYNANCE_PDF_EXTRACT_TIMEOUT_SECS` | `120`                     | Timeout per pdf-extract tool run                                                       |
 | `FYNANCE_PARSE_DUMP_DIR`         | unset (off)                 | Opt-in: write each unified parse's raw model output (personal financial data) to this directory |
+| `FYNANCE_PROFILE_ALIASES`        | unset                       | Names as printed on statements, `profile_id:Name\|Other Spelling;profile_id:Name`; lets `/api/parse` treat money to another household member as a transfer |
 
 ### Default database path
 

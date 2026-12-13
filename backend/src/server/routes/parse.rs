@@ -14,6 +14,7 @@ use crate::importers::document_parser::{
     DocumentInput, FileFormat, ParseHints, ParseMode, PipelineOutcome, build_multi_preview,
     run_multi_file_pipeline,
 };
+use crate::importers::parse_guards::{Household, build_guard_context, resolve_household};
 use crate::importers::provider::{
     self, ParsePhase, ProgressEvent, ProgressTx, ProviderError, create_provider_with_auth,
     emit_progress,
@@ -317,7 +318,7 @@ pub async fn parse_documents(
     // Look up account (need institution for pipeline) and resolve its profile
     // name(s) so unified mode can recognise transfers to the holder's own other
     // accounts as self-transfers rather than money to other people.
-    let (account, account_holder_names) = {
+    let (account, household) = {
         let db = state.db();
         let account = db.get_account_by_id(&account_id)?.ok_or_else(|| {
             AppError::bad_request(
@@ -325,18 +326,18 @@ pub async fn parse_documents(
                 "account_not_found",
             )
         })?;
-        let profiles = db.get_profiles().unwrap_or_default();
-        let names: Vec<String> = account
-            .profile_ids
-            .iter()
-            .filter_map(|pid| {
-                profiles
-                    .iter()
-                    .find(|p| &p.id == pid)
-                    .map(|p| p.name.clone())
-            })
+        let profiles: Vec<(String, String)> = db
+            .get_profiles()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.id, p.name))
             .collect();
-        (account, names)
+        let household = resolve_household(
+            &profiles,
+            &account.profile_ids,
+            std::env::var("FYNANCE_PROFILE_ALIASES").ok().as_deref(),
+        );
+        (account, household)
     };
 
     // Create the LLM provider (reads FYNANCE_PARSE_PROVIDER from env). The
@@ -366,7 +367,7 @@ pub async fn parse_documents(
             documents,
             account_id,
             account.institution,
-            account_holder_names,
+            household,
             provider,
             start,
             progress_tx.clone(),
@@ -466,7 +467,7 @@ async fn run_unified_path(
     documents: Vec<DocumentInput>,
     account_id: String,
     account_institution: String,
-    account_holder_names: Vec<String>,
+    household: Household,
     provider: std::sync::Arc<dyn crate::importers::provider::LlmProvider>,
     start: std::time::Instant,
     progress_tx: Option<ProgressTx>,
@@ -494,10 +495,19 @@ async fn run_unified_path(
             .get_holdings_for_summary(today, None)
             .map(|rows| build_holdings_context(rows, &account_id))
             .unwrap_or_default();
+        let guards = build_guard_context(
+            &db,
+            &account_id,
+            &account_institution,
+            &household,
+            &category_tree,
+        );
         UnifiedContext {
             categories,
             last_open_holdings,
-            account_holder_names,
+            account_holder_names: household.holder_names,
+            other_member_names: household.other_member_names,
+            guards,
         }
     };
 

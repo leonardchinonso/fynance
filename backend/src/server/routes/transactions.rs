@@ -20,6 +20,10 @@ use crate::util::fx::FxRateMap;
 pub struct ListTransactionsQuery {
     pub start: Option<String>,
     pub end: Option<String>,
+    /// Comma-separated account ids. `account_id` and `account` are accepted
+    /// spellings: an unknown query key is ignored, which would otherwise
+    /// return every account's rows for a caller that filters by `account_id`.
+    #[serde(alias = "account_id", alias = "account")]
     pub accounts: Option<String>,
     pub categories: Option<String>,
     /// Comma-separated category_type values (e.g. "spending,income_taxable").
@@ -116,6 +120,10 @@ pub async fn list_transactions(
 pub struct ByCategoryQuery {
     pub start: Option<String>,
     pub end: Option<String>,
+    /// Comma-separated account ids. `account_id` and `account` are accepted
+    /// spellings: an unknown query key is ignored, which would otherwise
+    /// return every account's rows for a caller that filters by `account_id`.
+    #[serde(alias = "account_id", alias = "account")]
     pub accounts: Option<String>,
     pub categories: Option<String>,
     /// Comma-separated category_type values.
