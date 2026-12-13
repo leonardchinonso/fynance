@@ -27,6 +27,8 @@ Self-transfers vs money to people: the holder(s) of THIS account are named: {{AC
 
 Descriptions: `description` is the wording the document prints for the row, in short form. Never replace it with the bank's own name (a charge, tax or interest row on a bank statement keeps its remarks wording, such as "VAT on SMS alert charge"), and keep any reference text that is longer in `notes`.
 
+Time of day and wording: when the source prints a time for a row (a timestamp column in a CSV, a time next to the date), keep it: `date` is then the full `YYYY-MM-DDTHH:MM:SS`, not midnight. Use the row's own description or reference text from the source, not a generic type label such as "Bank Transfer" or "Withdrawal" when the source says more.
+
 Garbled merchant strings: bank PDFs sometimes lose letters from a merchant name. A "3PG<digits> B LT" or "3PG<digits> B O T" string is Bolt, a ride-hailing service: name it "Bolt" and categorize it like a taxi or Uber ride.
 
 Foreign-currency rows: take the amount and its sign from the account-currency column ("Amount", "Money In" / "Money Out"), never from the local-currency amount or the local-currency column. A refund in a foreign currency is money IN (positive) even when the local figure is printed without a sign.
