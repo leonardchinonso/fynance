@@ -11,6 +11,7 @@ use crate::model::{
     PatchInvestmentEventBody,
 };
 use crate::server::error::AppError;
+use crate::server::import_trace::ImportTrace;
 use crate::server::state::AppState;
 use crate::server::validation::{
     parse_date, parse_granularity, split_csv_param, validate_currency, validate_date_range,
@@ -297,6 +298,21 @@ pub async fn import_investments(
     State(state): State<AppState>,
     Json(payload): Json<InvestmentsImportPayload>,
 ) -> Result<Json<InvestmentImportResult>, AppError> {
+    let mut trace = ImportTrace::new(
+        "/api/investments/import",
+        &payload.account_id,
+        payload.events.len(),
+    );
+    let result = import_investments_inner(&state, payload, &mut trace);
+    trace.finish(&result);
+    result
+}
+
+fn import_investments_inner(
+    state: &AppState,
+    payload: InvestmentsImportPayload,
+    trace: &mut ImportTrace,
+) -> Result<Json<InvestmentImportResult>, AppError> {
     if payload.account_id.is_empty() {
         return Err(AppError::bad_request(
             "account_id must not be empty",
@@ -328,7 +344,7 @@ pub async fn import_investments(
     let mut errors: Vec<InvestmentImportError> = Vec::new();
 
     {
-        let db = state.db();
+        let db = trace.lock(state);
 
         // Validate currencies for the whole batch before writing anything.
         for event in &payload.events {
@@ -362,32 +378,36 @@ pub async fn import_investments(
             }
         }
 
-        let mut occurrences = crate::util::dedupe::Occurrences::default();
-        for (index, event) in payload.events.iter().enumerate() {
-            let body = CreateInvestmentEventBody {
-                account_id: payload.account_id.clone(),
-                event_type: event.event_type.clone(),
-                symbol: event.symbol.clone(),
-                date: event.date.clone(),
-                quantity: event.quantity.clone(),
-                price_per_share: event.price_per_share.clone(),
-                fee: event.fee.clone(),
-                currency: event.currency.clone(),
-                fee_currency: event.fee_currency.clone(),
-                notes: event.notes.clone(),
-                source_document_ids: event.source_document_ids.clone(),
-            };
+        trace.time_db(|| {
+            let mut occurrences = crate::util::dedupe::Occurrences::default();
+            for (index, event) in payload.events.iter().enumerate() {
+                let body = CreateInvestmentEventBody {
+                    account_id: payload.account_id.clone(),
+                    event_type: event.event_type.clone(),
+                    symbol: event.symbol.clone(),
+                    date: event.date.clone(),
+                    quantity: event.quantity.clone(),
+                    price_per_share: event.price_per_share.clone(),
+                    fee: event.fee.clone(),
+                    currency: event.currency.clone(),
+                    fee_currency: event.fee_currency.clone(),
+                    notes: event.notes.clone(),
+                    source_document_ids: event.source_document_ids.clone(),
+                };
 
-            match db.create_investment_event_in_batch(&body, &mut occurrences, index) {
-                Ok((_, InsertOutcome::Inserted)) => inserted += 1,
-                Ok((_, InsertOutcome::Duplicate)) => duplicates += 1,
-                Err(e) => errors.push(InvestmentImportError {
-                    index,
-                    reason: e.to_string(),
-                }),
+                match db.create_investment_event_in_batch(&body, &mut occurrences, index) {
+                    Ok((_, InsertOutcome::Inserted)) => inserted += 1,
+                    Ok((_, InsertOutcome::Duplicate)) => duplicates += 1,
+                    Err(e) => errors.push(InvestmentImportError {
+                        index,
+                        reason: e.to_string(),
+                    }),
+                }
             }
-        }
+        });
     }
+    trace.inserted = inserted as u64;
+    trace.duplicate = duplicates as u64;
 
     Ok(Json(InvestmentImportResult {
         total: payload.events.len(),

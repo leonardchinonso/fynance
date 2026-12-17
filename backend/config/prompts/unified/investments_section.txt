@@ -58,4 +58,6 @@ Field meanings:
 
 SYMBOL FROM ISIN: statement trade tables often misalign the ticker-label column (one instrument can show several different labels down the page), so prefer the row's ISIN over the visible label. Resolve the canonical ticker from the ISIN when present; if you cannot resolve it confidently, put the ISIN in `symbol` rather than guessing.
 
-Dates use ISO 8601 datetime (`YYYY-MM-DDTHH:MM:SS`); use `T00:00:00` if only the date is given.
+Dates use ISO 8601 datetime (`YYYY-MM-DDTHH:MM:SS`, exactly three time groups: a time such as 17:59:23 is written `T17:59:23`, never `T17:59:23:00`); use `T00:00:00` if only the date is given.
+
+TRANSFERS: a transfer of shares between accounts often prints no price. Use the price the document gives for the receiving side or the same transfer on the other account's statement if it shows one; otherwise use "0" and do not invent a price. Every event that shows no fee writes `"0"` in `fee` — buy, sell, transfer or vest; the importer itself stores no fee at all for transfers and vests. Where the transfer is visible only on the other broker's document, say so in `notes`.

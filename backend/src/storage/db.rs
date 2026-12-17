@@ -1517,12 +1517,20 @@ impl Db {
             .ok_or_else(|| anyhow::anyhow!("invalid date format"))?;
         let date_str = date.format("%Y-%m-%dT%H:%M:%S").to_string();
 
-        let key = investment_key(
+        let identity_price = self.identity_price(
             &body.account_id,
             &body.symbol,
             date.date(),
             quantity,
             price_per_share,
+            &event_type,
+        )?;
+        let key = investment_key(
+            &body.account_id,
+            &body.symbol,
+            date.date(),
+            quantity,
+            identity_price,
             event_type.as_str(),
         );
 
@@ -1596,6 +1604,118 @@ impl Db {
             row_to_investment_event,
         )?;
         Ok((event, outcome))
+    }
+
+    /// The price that identifies an event. A transfer whose source prints no
+    /// price comes in at 0, which would never match the same transfer stored
+    /// with the price it was booked at, so a zero-priced transfer takes the
+    /// price of the stored transfer with the same account, symbol, day and
+    /// quantity. Anything else identifies by its own price.
+    fn identity_price(
+        &self,
+        account_id: &str,
+        symbol: &str,
+        date: NaiveDate,
+        quantity: Decimal,
+        price: Decimal,
+        event_type: &InvestmentEventType,
+    ) -> Result<Decimal> {
+        if *event_type != InvestmentEventType::Transfer || !price.is_zero() {
+            return Ok(price);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT quantity, price_per_share FROM investments
+             WHERE account_id = ?1 AND symbol = ?2 AND event_type = 'transfer'
+               AND substr(date, 1, 10) = ?3
+             ORDER BY date, created_at, id",
+        )?;
+        let rows = stmt.query_map(
+            params![account_id, symbol, date.format("%Y-%m-%d").to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        for row in rows {
+            let (stored_quantity, stored_price) = row?;
+            if stored_quantity.parse::<Decimal>().ok() == Some(quantity) {
+                if let Ok(stored_price) = stored_price.parse::<Decimal>() {
+                    return Ok(stored_price);
+                }
+            }
+        }
+        Ok(price)
+    }
+
+    /// How an account's payees were categorised since `since`: one row per
+    /// payee, amount and category. Only categorised rows count.
+    pub fn account_payee_history(
+        &self,
+        account_id: &str,
+        since: NaiveDate,
+    ) -> Result<Vec<crate::importers::parse_guards::PayeeHistoryRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT normalized, amount, category_id, COUNT(*) FROM transactions
+             WHERE account_id = ?1 AND category_id IS NOT NULL AND date >= ?2
+             GROUP BY normalized, amount, category_id",
+        )?;
+        let rows = stmt.query_map(
+            params![account_id, since.format("%Y-%m-%dT00:00:00").to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                ))
+            },
+        )?;
+        let mut history = Vec::new();
+        for row in rows {
+            let (payee, amount, category_id, count) = row?;
+            if let Ok(amount) = amount.parse::<Decimal>() {
+                history.push(crate::importers::parse_guards::PayeeHistoryRow {
+                    payee,
+                    amount,
+                    category_id,
+                    count,
+                });
+            }
+        }
+        Ok(history)
+    }
+
+    /// Every stored balance of an account, keyed by symbol and sub-account,
+    /// for checking a derived balance against what is already known.
+    pub fn balance_anchors(
+        &self,
+        account_id: &str,
+    ) -> Result<HashMap<(String, String), Vec<crate::importers::parse_guards::BalanceAnchor>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT symbol, COALESCE(sub_account, ''), as_of, value FROM holdings
+             WHERE account_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![account_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut anchors: HashMap<(String, String), Vec<_>> = HashMap::new();
+        for row in rows {
+            let (symbol, sub_account, as_of, value) = row?;
+            let (Some(as_of), Ok(value)) =
+                (parse_transaction_datetime(&as_of), value.parse::<Decimal>())
+            else {
+                continue;
+            };
+            anchors.entry((symbol, sub_account)).or_default().push(
+                crate::importers::parse_guards::BalanceAnchor {
+                    as_of: as_of.date(),
+                    value,
+                },
+            );
+        }
+        Ok(anchors)
     }
 
     /// The fingerprint of the earliest stored event with identity `key` (which
@@ -5582,12 +5702,20 @@ impl Db {
                     Some((converted, parent)) => (converted, parent.to_string()),
                     None => (price_per_share_dec, row.currency.clone()),
                 };
-            let key = investment_key(
+            let identity_price = self.identity_price(
                 account_id,
                 &row.symbol,
                 date,
                 quantity,
                 price_per_share_dec,
+                &event_type,
+            )?;
+            let key = investment_key(
+                account_id,
+                &row.symbol,
+                date,
+                quantity,
+                identity_price,
                 event_type.as_str(),
             );
             let occurrence = occurrences.next(&key, i);
@@ -9108,6 +9236,165 @@ mod investment_dedup_tests {
         row.row_confidence = 0.50;
         let previews = db.dry_run_investments("acct-1", &[row], 0.70).unwrap();
         assert_eq!(previews[0].status, TransactionPreviewStatus::Error);
+    }
+
+    fn add_test_account(db: &Db) {
+        db.create_account(&crate::model::Account {
+            id: "acct-1".to_string(),
+            name: "Test".to_string(),
+            institution: "Test Bank".to_string(),
+            account_type: crate::model::AccountType::Investment,
+            currency: "USD".to_string(),
+            balance: None,
+            balance_date: None,
+            is_active: true,
+            notes: None,
+            profile_ids: vec!["default".to_string()],
+            is_stale: None,
+            is_available: true,
+        })
+        .unwrap();
+    }
+
+    fn event_body(event_type: &str, price: &str) -> crate::model::CreateInvestmentEventBody {
+        crate::model::CreateInvestmentEventBody {
+            account_id: "acct-1".to_string(),
+            event_type: event_type.to_string(),
+            symbol: "PLTR".to_string(),
+            date: "2026-08-11T00:00:00".to_string(),
+            quantity: "500".to_string(),
+            price_per_share: price.to_string(),
+            fee: None,
+            currency: "USD".to_string(),
+            fee_currency: None,
+            notes: None,
+            source_document_ids: Vec::new(),
+        }
+    }
+
+    fn zero_priced_row(event_type: &str) -> ParsedInvestmentRow {
+        let mut row = make_inv_row(event_type, "PLTR");
+        row.date = "2026-08-11T09:30:00".to_string();
+        row.quantity = "500".to_string();
+        row.price_per_share = "0".to_string();
+        row.currency = "USD".to_string();
+        row
+    }
+
+    /// A transfer-in whose statement prints no price is parsed at 0. The same
+    /// transfer is stored at the price it was booked at, so it must still be a
+    /// duplicate, in the preview and when committed.
+    #[test]
+    fn zero_priced_transfer_is_a_duplicate_of_the_stored_priced_one() {
+        let (db, _file) = test_db();
+        add_test_account(&db);
+        db.create_investment_event(&event_body("transfer", "180"))
+            .unwrap();
+
+        let previews = db
+            .dry_run_investments("acct-1", &[zero_priced_row("transfer")], 0.70)
+            .unwrap();
+        assert_eq!(previews[0].status, TransactionPreviewStatus::Duplicate);
+        assert!(previews[0].existing_id.is_some());
+
+        let (_, outcome) = db
+            .create_investment_event(&event_body("transfer", "0"))
+            .unwrap();
+        assert_eq!(outcome, InsertOutcome::Duplicate);
+        let (_, outcome) = db
+            .create_investment_event_in_batch(
+                &event_body("transfer", "0"),
+                &mut Occurrences::default(),
+                0,
+            )
+            .unwrap();
+        assert_eq!(outcome, InsertOutcome::Duplicate);
+    }
+
+    #[test]
+    fn zero_priced_transfer_with_nothing_stored_is_new_and_other_events_keep_their_price() {
+        let (db, _file) = test_db();
+        add_test_account(&db);
+        let previews = db
+            .dry_run_investments("acct-1", &[zero_priced_row("transfer")], 0.70)
+            .unwrap();
+        assert_eq!(previews[0].status, TransactionPreviewStatus::New);
+
+        db.create_investment_event(&event_body("buy", "180"))
+            .unwrap();
+        let previews = db
+            .dry_run_investments("acct-1", &[zero_priced_row("buy")], 0.70)
+            .unwrap();
+        assert_eq!(
+            previews[0].status,
+            TransactionPreviewStatus::New,
+            "only a transfer may borrow the stored price"
+        );
+        db.create_investment_event(&event_body("transfer", "180"))
+            .unwrap();
+        let mut other_quantity = zero_priced_row("transfer");
+        other_quantity.quantity = "100".to_string();
+        let previews = db
+            .dry_run_investments("acct-1", &[other_quantity], 0.70)
+            .unwrap();
+        assert_eq!(previews[0].status, TransactionPreviewStatus::New);
+    }
+
+    /// The payee history behind the category check counts only categorised rows
+    /// of this account since the cut-off, per payee, amount and category.
+    #[test]
+    fn account_payee_history_counts_recent_categorised_rows_of_the_account() {
+        let (db, _file) = test_db();
+        add_test_account(&db);
+        let group = db
+            .create_category(&crate::model::CreateCategoryPayload {
+                name: "Fixed costs".to_string(),
+                parent_id: None,
+                display_order: None,
+                description: None,
+                category_type: crate::model::CategoryType::Spending,
+            })
+            .unwrap();
+        let bills = db
+            .create_category(&crate::model::CreateCategoryPayload {
+                name: "Bills".to_string(),
+                parent_id: Some(group.id.clone()),
+                display_order: None,
+                description: None,
+                category_type: crate::model::CategoryType::Spending,
+            })
+            .unwrap();
+        let row = |date: &str, description: &str, category: Option<&str>| ImportTransaction {
+            date: NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").unwrap(),
+            description: description.to_string(),
+            amount: "-45.00".parse().unwrap(),
+            currency: Some("GBP".to_string()),
+            category_id: category.map(str::to_string),
+            category_source: category.map(|_| crate::model::CategorySource::Agent),
+            notes: None,
+            is_recurring: None,
+            exclude_from_summary: None,
+            source_document_ids: vec![],
+        };
+        db.insert_transactions_bulk(
+            "acct-1",
+            &[
+                row("2026-10-01T00:00:00", "Clubwise", Some(&bills.id)),
+                row("2026-11-01T00:00:00", "CLUBWISE", Some(&bills.id)),
+                row("2026-05-01T00:00:00", "Clubwise", Some(&bills.id)),
+                row("2026-11-02T00:00:00", "Uncategorised", None),
+            ],
+        )
+        .unwrap();
+
+        let since = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let history = db.account_payee_history("acct-1", since).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].payee, "clubwise");
+        assert_eq!(history[0].count, 2, "the May row is before the cut-off");
+        assert_eq!(history[0].category_id, bills.id);
+        assert_eq!(history[0].amount.to_string(), "-45.00");
+        assert!(db.account_payee_history("other", since).unwrap().is_empty());
     }
 
     #[test]

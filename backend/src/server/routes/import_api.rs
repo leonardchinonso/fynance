@@ -21,6 +21,7 @@ use crate::model::{
 };
 use crate::server::auth::AuthContext;
 use crate::server::error::AppError;
+use crate::server::import_trace::ImportTrace;
 use crate::server::state::AppState;
 use crate::server::validation::validate_currency;
 
@@ -68,7 +69,25 @@ pub async fn import_json(
     Query(q): Query<ImportJsonQuery>,
     Json(payload): Json<ImportPayload>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_token_if_remote(&state, &auth)?;
+    let mut trace = ImportTrace::new(
+        "/api/transactions/import",
+        &payload.account_id,
+        payload.transactions.len(),
+    );
+    trace.dry_run = q.dry_run.unwrap_or(false);
+    let result = import_json_inner(&state, &auth, &q, payload, &mut trace);
+    trace.finish(&result);
+    result
+}
+
+fn import_json_inner(
+    state: &AppState,
+    auth: &AuthContext,
+    q: &ImportJsonQuery,
+    payload: ImportPayload,
+    trace: &mut ImportTrace,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require_token_if_remote(state, auth)?;
 
     if payload.transactions.is_empty() {
         return Err(AppError::bad_request(
@@ -77,7 +96,7 @@ pub async fn import_json(
         ));
     }
 
-    let db = state.db();
+    let db = trace.lock(state);
 
     if !db.account_exists(&payload.account_id)? {
         return Err(AppError::bad_request(
@@ -124,18 +143,22 @@ pub async fn import_json(
         return Ok(Json(serde_json::to_value(preview).unwrap()));
     }
 
-    let result = db.insert_transactions_bulk(&payload.account_id, &payload.transactions)?;
-
-    db.log_import(&ImportLog {
-        filename: "<api>".to_string(),
-        account_id: payload.account_id.clone(),
-        rows_total: result.rows_total,
-        rows_inserted: result.rows_inserted,
-        rows_duplicate: result.rows_duplicate,
-        source: "api".to_string(),
-        detected_bank: BankFormat::Unknown,
-        detection_confidence: 0.0,
+    let result = trace.time_db(|| -> Result<ImportResult, AppError> {
+        let result = db.insert_transactions_bulk(&payload.account_id, &payload.transactions)?;
+        db.log_import(&ImportLog {
+            filename: "<api>".to_string(),
+            account_id: payload.account_id.clone(),
+            rows_total: result.rows_total,
+            rows_inserted: result.rows_inserted,
+            rows_duplicate: result.rows_duplicate,
+            source: "api".to_string(),
+            detected_bank: BankFormat::Unknown,
+            detection_confidence: 0.0,
+        })?;
+        Ok(result)
     })?;
+    trace.inserted = result.rows_inserted;
+    trace.duplicate = result.rows_duplicate;
 
     Ok(Json(serde_json::to_value(result).unwrap()))
 }
@@ -159,16 +182,30 @@ pub async fn import_csv(
     State(state): State<AppState>,
     auth: axum::extract::Extension<AuthContext>,
     Query(q): Query<CsvImportQuery>,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_token_if_remote(&state, &auth)?;
+    let mut trace = ImportTrace::new("/api/import/csv", q.account.as_deref().unwrap_or(""), 0);
+    trace.dry_run = q.dry_run.unwrap_or(false);
+    let result = import_csv_inner(&state, &auth, q, multipart, &mut trace).await;
+    trace.finish(&result);
+    result
+}
+
+async fn import_csv_inner(
+    state: &AppState,
+    auth: &AuthContext,
+    q: CsvImportQuery,
+    mut multipart: Multipart,
+    trace: &mut ImportTrace,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require_token_if_remote(state, auth)?;
 
     let account_id = q.account.ok_or_else(|| {
         AppError::bad_request("missing required parameter: account", "account_not_found")
     })?;
 
     {
-        let db = state.db();
+        let db = trace.lock(state);
         if !db.account_exists(&account_id)? {
             return Err(AppError::bad_request(
                 format!("account {account_id} not found"),
@@ -195,8 +232,10 @@ pub async fn import_csv(
         ));
     }
 
+    trace.rows_in = parsed.rows.len() as u64;
+
     if q.dry_run.unwrap_or(false) {
-        let db = state.db();
+        let db = trace.lock(state);
         let preview_rows =
             db.dry_run_transactions_from_parsed(&account_id, &parsed.rows, min_row_confidence)?;
 
@@ -259,21 +298,28 @@ pub async fn import_csv(
     }
 
     let result = {
-        let db = state.db();
-        process_parsed_statement(&db, &account_id, &filename, parsed, min_row_confidence)?
+        let db = trace.lock(state);
+        let result = trace.time_db(|| {
+            process_parsed_statement(&db, &account_id, &filename, parsed, min_row_confidence)
+        })?;
+        trace.inserted = result.rows_inserted;
+        trace.duplicate = result.rows_duplicate;
+        result
     };
 
     {
-        let db = state.db();
-        db.log_import(&ImportLog {
-            filename: filename.clone(),
-            account_id: account_id.to_string(),
-            rows_total: result.rows_total,
-            rows_inserted: result.rows_inserted,
-            rows_duplicate: result.rows_duplicate,
-            source: "csv_api".to_string(),
-            detected_bank: result.detected_bank,
-            detection_confidence: result.detection_confidence,
+        let db = trace.lock(state);
+        trace.time_db(|| {
+            db.log_import(&ImportLog {
+                filename: filename.clone(),
+                account_id: account_id.to_string(),
+                rows_total: result.rows_total,
+                rows_inserted: result.rows_inserted,
+                rows_duplicate: result.rows_duplicate,
+                source: "csv_api".to_string(),
+                detected_bank: result.detected_bank,
+                detection_confidence: result.detection_confidence,
+            })
         })?;
     }
 
@@ -397,25 +443,39 @@ pub async fn import_bulk(
                     continue;
                 }
 
+                let mut trace =
+                    ImportTrace::new("/api/import/bulk", &account_id, parsed.rows.len());
                 let result = {
-                    let db = state.db();
-                    match process_parsed_statement(
-                        &db,
-                        &account_id,
-                        &filename,
-                        parsed,
-                        min_row_confidence,
-                    ) {
-                        Ok(r) => r,
-                        Err(e) => ImportResult {
-                            filename: filename.clone(),
-                            account_id: account_id.clone(),
-                            errors: vec![crate::model::ImportRowError {
-                                index: 0,
-                                reason: e.to_string(),
-                            }],
-                            ..ImportResult::default()
-                        },
+                    let db = trace.lock(&state);
+                    let processed = trace.time_db(|| {
+                        process_parsed_statement(
+                            &db,
+                            &account_id,
+                            &filename,
+                            parsed,
+                            min_row_confidence,
+                        )
+                    });
+                    match processed {
+                        Ok(r) => {
+                            trace.inserted = r.rows_inserted;
+                            trace.duplicate = r.rows_duplicate;
+                            trace.finish(&Ok::<(), AppError>(()));
+                            r
+                        }
+                        Err(e) => {
+                            let message = e.to_string();
+                            trace.finish(&Err::<(), _>(AppError::Internal(e)));
+                            ImportResult {
+                                filename: filename.clone(),
+                                account_id: account_id.clone(),
+                                errors: vec![crate::model::ImportRowError {
+                                    index: 0,
+                                    reason: message,
+                                }],
+                                ..ImportResult::default()
+                            }
+                        }
                     }
                 };
 

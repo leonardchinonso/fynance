@@ -127,7 +127,8 @@ impl AppError {
         }
     }
 
-    fn code_str(&self) -> &str {
+    /// The machine-readable `code` carried in the response body.
+    pub fn code_str(&self) -> &str {
         match self {
             Self::NotFound(_) => "not_found",
             Self::BadRequest { code, .. } => code,
