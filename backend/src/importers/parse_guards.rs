@@ -27,8 +27,9 @@ const MIN_PAYEE_HISTORY: u32 = 2;
 const HISTORY_OVERRIDE_CONFIDENCE: f32 = 0.9;
 const REMARKS_DESCRIPTION_CHARS: usize = 80;
 
-/// A price this many times (or this fraction of) the last stored one is
-/// reported; one within `PENCE_RATIO` of 100 is a pence-for-pounds slip.
+/// A ratio to the last stored price inside [`PENCE_RATIO_LOW`]..=[`PENCE_RATIO_HIGH`]
+/// is a pence-for-pounds slip; one at or beyond `SUSPECT_RATIO` from 1 in
+/// either direction is reported without being changed.
 const PENCE_RATIO_LOW: i64 = 80;
 const PENCE_RATIO_HIGH: i64 = 125;
 const SUSPECT_RATIO: i64 = 20;
@@ -116,9 +117,9 @@ pub struct Household {
 /// Split profiles into the holders of an account and everyone else.
 ///
 /// `aliases` is the `FYNANCE_PROFILE_ALIASES` value, `id:name|name;id:name`,
-/// naming the ways a person's name is printed on statements (a profile called
-/// "Tomi" appears on a bank PDF under the full legal name). Profile ids absent
-/// from `profiles` are ignored.
+/// naming the ways a person's name is printed on statements: a profile with a
+/// short display name appears on a bank PDF under a fuller legal name. Profile
+/// ids absent from `profiles` are ignored.
 pub fn resolve_household(
     profiles: &[(String, String)],
     holder_ids: &[String],
@@ -139,8 +140,16 @@ pub fn resolve_household(
 
     let mut household = Household::default();
     for (id, name) in profiles {
-        let mut names = vec![name.clone()];
-        names.extend(alias_map.get(id).cloned().unwrap_or_default());
+        // A bare single-word display name ("Ada") is matched loosely and drags
+        // merchants into Transfers. A fuller alias spells out what the bank
+        // prints, so register the bare name only when no fuller one exists or
+        // the display name is itself multi-part.
+        let aliases = alias_map.get(id).cloned().unwrap_or_default();
+        let mut names = Vec::new();
+        if aliases.is_empty() || words(name).len() > 1 {
+            names.push(name.clone());
+        }
+        names.extend(aliases);
         if holder_ids.contains(id) {
             household.holder_names.extend(names);
         } else {
@@ -159,19 +168,19 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether every part of `name` appears in `haystack`: a part matches a word
-/// that equals it, starts with it (three letters or more), or contains it
-/// (four letters or more). That is how "Tomi" is found in "OLUTOMI" and "Ope"
-/// in "OPEMIPO" without matching "OPEN" on its own: the surname must be there too.
+/// Whether every part of `name` appears in `haystack`. A part must equal a
+/// word, or sit inside one when the part runs to five letters or more ("iwebach"
+/// inside "iwebacha"). Parts shorter than that match whole words only: a display
+/// name like "ada" must not fire on "adagio", and a four-letter name must not
+/// fire on an unrelated merchant whose word merely spells around it. A fuller
+/// alias covers statement wording by carrying the bank's own tokens.
 fn mentions_name(haystack: &[String], name: &str) -> bool {
     let parts = words(name);
     !parts.is_empty()
         && parts.iter().all(|part| {
-            haystack.iter().any(|w| {
-                w == part
-                    || (part.len() >= 3 && w.starts_with(part.as_str()))
-                    || (part.len() >= 4 && w.contains(part.as_str()))
-            })
+            haystack
+                .iter()
+                .any(|w| w == part || (part.len() >= 5 && w.contains(part.as_str())))
         })
 }
 
@@ -311,17 +320,19 @@ fn name_bolt(row: &mut UnifiedStatementRow) -> bool {
 /// A payee the account has categorised the same way at the same amount, again
 /// and again, keeps that category over the model's fresh guess.
 fn category_from_history(row: &mut UnifiedStatementRow, history: &[PayeeHistoryRow]) -> bool {
-    let payee = normalize_description(
-        row.merchant
-            .as_deref()
-            .filter(|m| !m.is_empty())
-            .unwrap_or(&row.description),
-    );
+    // Stored history keys on `normalize_description(description)`; the model's
+    // merchant is its own wording of the payee, so try both spellings.
+    let from_description = normalize_description(&row.description);
+    let from_merchant = row
+        .merchant
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .map(normalize_description);
     let mut per_category: HashMap<&str, u32> = HashMap::new();
-    for h in history
-        .iter()
-        .filter(|h| h.payee == payee && h.amount == row.amount)
-    {
+    for h in history.iter().filter(|h| {
+        h.amount == row.amount
+            && (h.payee == from_description || Some(&h.payee) == from_merchant.as_ref())
+    }) {
         *per_category.entry(h.category_id.as_str()).or_default() += h.count;
     }
     let total: u32 = per_category.values().sum();
@@ -418,7 +429,8 @@ fn last_unit_price(last: &[HoldingSummary], symbol: &str) -> Option<Decimal> {
     let held = last.iter().find(|h| h.symbol == symbol)?;
     let quantity: Decimal = held.quantity.parse().ok()?;
     let value: Decimal = held.value.as_deref()?.parse().ok()?;
-    (quantity > Decimal::ZERO && value > Decimal::ZERO).then(|| value / quantity)
+    (quantity > Decimal::ZERO && value > Decimal::ZERO)
+        .then(|| value.checked_div(quantity))?
 }
 
 enum PriceCheck {
@@ -433,15 +445,56 @@ fn check_price(price: Decimal, last_price: Decimal) -> PriceCheck {
     if price <= Decimal::ZERO || last_price <= Decimal::ZERO {
         return PriceCheck::Fine;
     }
-    let ratio = price / last_price;
+    // Checked arithmetic: one absurd row must not panic the endpoint and lose
+    // the whole parse (and its model cost). A ratio that will not even divide
+    // is out of any range we could judge, so leave it Fine.
+    let Some(ratio) = price.checked_div(last_price) else {
+        return PriceCheck::Fine;
+    };
     if (Decimal::from(PENCE_RATIO_LOW)..=Decimal::from(PENCE_RATIO_HIGH)).contains(&ratio) {
         PriceCheck::Pence
     } else if ratio >= Decimal::from(SUSPECT_RATIO)
-        || ratio * Decimal::from(SUSPECT_RATIO) <= Decimal::ONE
+        || ratio
+            .checked_mul(Decimal::from(SUSPECT_RATIO))
+            .is_some_and(|scaled| scaled <= Decimal::ONE)
     {
-        PriceCheck::Suspect(ratio.round_dp(1))
+        PriceCheck::Suspect(ratio)
     } else {
         PriceCheck::Fine
+    }
+}
+
+/// How far a ratio sits from 1, on whichever side of it it falls.
+fn deviation(ratio: Decimal) -> Decimal {
+    if ratio >= Decimal::ONE {
+        ratio
+    } else {
+        Decimal::ONE.checked_div(ratio).unwrap_or(Decimal::MAX)
+    }
+}
+
+/// One line per symbol, keeping the biggest deviation seen for it.
+fn push_suspect(suspect: &mut Vec<(String, Decimal)>, symbol: &str, ratio: Decimal) {
+    match suspect.iter_mut().find(|(s, _)| s == symbol) {
+        Some(entry) => {
+            if deviation(ratio) > deviation(entry.1) {
+                entry.1 = ratio;
+            }
+        }
+        None => suspect.push((symbol.to_string(), ratio)),
+    }
+}
+
+/// A ratio as a person reads it: "x50" for fifty times the stored price,
+/// "1/23.3" for twenty-odd times too low (never a rounded "x0.0").
+fn ratio_label(ratio: Decimal) -> String {
+    if ratio >= Decimal::ONE {
+        format!("x{}", ratio.round_dp(1))
+    } else {
+        match Decimal::ONE.checked_div(ratio) {
+            Some(times_less) => format!("1/{}", times_less.round_dp(1)),
+            None => "far below".to_string(),
+        }
     }
 }
 
@@ -454,7 +507,7 @@ pub fn fix_pence_prices(
 ) -> Vec<String> {
     let mut notes = Vec::new();
     let mut converted: Vec<String> = Vec::new();
-    let mut suspect: Vec<String> = Vec::new();
+    let mut suspect: Vec<(String, Decimal)> = Vec::new();
 
     for h in holdings.iter_mut() {
         let priced = matches!(
@@ -472,10 +525,12 @@ pub fn fix_pence_prices(
             PriceCheck::Pence => {
                 let pounds = (price / Decimal::from(100)).normalize();
                 h.price_per_unit = Some(pounds);
-                h.value = h.quantity * pounds;
+                if let Some(value) = h.quantity.checked_mul(pounds) {
+                    h.value = value;
+                }
                 converted.push(h.symbol.clone());
             }
-            PriceCheck::Suspect(ratio) => suspect.push(format!("{} (x{ratio})", h.symbol)),
+            PriceCheck::Suspect(ratio) => push_suspect(&mut suspect, &h.symbol, ratio),
             PriceCheck::Fine => {}
         }
     }
@@ -495,7 +550,7 @@ pub fn fix_pence_prices(
                 row.price_per_share = tidy_decimal(&(price / Decimal::from(100)).to_string());
                 converted.push(row.symbol.clone());
             }
-            PriceCheck::Suspect(ratio) => suspect.push(format!("{} (x{ratio})", row.symbol)),
+            PriceCheck::Suspect(ratio) => push_suspect(&mut suspect, &row.symbol, ratio),
             PriceCheck::Fine => {}
         }
     }
@@ -509,9 +564,13 @@ pub fn fix_pence_prices(
         ));
     }
     if !suspect.is_empty() {
+        let labels = suspect
+            .iter()
+            .map(|(symbol, ratio)| format!("{symbol} ({})", ratio_label(*ratio)))
+            .collect::<Vec<_>>();
         notes.push(format!(
             "price far from the last stored one, check before importing: {}",
-            suspect.join(", ")
+            labels.join(", ")
         ));
     }
     notes
@@ -557,6 +616,13 @@ pub fn unreconciled_derived_balances(
     for (i, h) in holdings.iter().enumerate() {
         let is_balance = matches!(h.holding_type, HoldingType::Cash | HoldingType::Debt);
         if !h.derived || !is_balance {
+            continue;
+        }
+        // Transaction rows carry no sub-account, so a pot's movement cannot be
+        // told from the main account's. Rather than judge a pot against the
+        // wrong series' totals (and drop a correct balance), leave any
+        // sub-account series unjudged.
+        if h.sub_account.is_some() {
             continue;
         }
         let key = series_key(&h.symbol, h.sub_account.as_deref());
@@ -739,45 +805,77 @@ mod tests {
     #[test]
     fn household_splits_holders_from_other_members_and_reads_aliases() {
         let profiles = vec![
-            ("ope".to_string(), "Ope".to_string()),
-            ("tomi".to_string(), "Tomi".to_string()),
+            ("ada".to_string(), "Ada".to_string()),
+            ("sam".to_string(), "Sam".to_string()),
+            ("kid".to_string(), "Kid".to_string()),
         ];
         let h = resolve_household(
             &profiles,
-            &["tomi".to_string()],
-            Some("ope:Ope Joda|JODA OPEMIPO;tomi:OLUTOMI JODA;ghost:Nobody Here"),
+            &["sam".to_string()],
+            Some("ada:Ada Bakare|ADAOLA BAKARE;sam:SAMUEL IWEBACHA;ghost:Nobody Here"),
         );
-        assert_eq!(h.holder_names, vec!["Tomi", "OLUTOMI JODA"]);
+        // A bare single-word display name whose profile has a fuller alias is
+        // not registered at all: it matches too loosely. Without an alias, the
+        // display name is what we have, and then only whole words match.
+        assert_eq!(h.holder_names, vec!["SAMUEL IWEBACHA"]);
         assert_eq!(
             h.other_member_names,
-            vec!["Ope", "Ope Joda", "JODA OPEMIPO"]
+            vec!["Ada Bakare", "ADAOLA BAKARE", "Kid"]
         );
     }
 
     #[test]
-    fn mentions_name_needs_every_part_and_matches_inside_longer_names() {
-        let hay = words("FROM JODA OPEMIPO OREOLUWA TO ESURUOSO OLUTOMI ADEBOLA");
-        assert!(mentions_name(&hay, "Ope Joda"));
-        assert!(mentions_name(&hay, "Tomi Joda"));
-        assert!(!mentions_name(&hay, "Ada Joda"));
-        let shop = words("JODA CREATIVE STUDIO");
-        assert!(!mentions_name(&shop, "Tomi Joda"));
-        assert!(!mentions_name(&shop, "Ope Joda"));
-        assert!(!mentions_name(&words("OPEN BANKING"), "Ope Joda"));
+    fn mentions_name_needs_every_part_and_only_borrows_tokens_for_long_parts() {
+        let hay = words("FROM ADAOLA BAKARE TO SAMUEL IWEBACHA");
+        assert!(mentions_name(&hay, "Samuel Iwebach")); // long part inside a longer token
+        assert!(mentions_name(&words("PAYMENT TO SAM IWEBACHA"), "Sam Iwebach"));
+        assert!(!mentions_name(&hay, "Sam Bakare"), "no whole word for sam");
+        assert!(!mentions_name(&hay, "Ada Olowe"), "no whole word for ada");
+        let shop = words("IWEBACHA CREATIVE STUDIO");
+        assert!(
+            !mentions_name(&shop, "Sam Iwebach"),
+            "a business named after a word is not the person"
+        );
+    }
+
+    #[test]
+    fn short_member_names_do_not_hijack_merchants_that_contain_them() {
+        let ctx = GuardContext {
+            other_member_names: vec!["Ada".to_string(), "Kola".to_string()],
+            transfer_category_id: Some("transfers".to_string()),
+            ..Default::default()
+        };
+        let mut rows = vec![
+            tx("2026-11-01", "ADAGIO CINEMA LEEDS", "-14"),
+            tx("2026-11-02", "ADAMANT SECURITY LTD", "-30"),
+            tx("2026-11-03", "SKOLAWORKS SUPPLIES", "-9"),
+        ];
+        assert_eq!(
+            apply_transaction_guards(&mut rows, &ctx).household_transfers,
+            0
+        );
+        for row in &rows {
+            assert_eq!(row.category_id.as_deref(), Some("model"));
+        }
+        let mut real = vec![tx("2026-11-04", "PAYMENT TO ADA BAKARE", "-50")];
+        assert_eq!(
+            apply_transaction_guards(&mut real, &ctx).household_transfers,
+            1
+        );
     }
 
     #[test]
     fn household_member_counterparty_becomes_a_transfer_but_the_holder_does_not() {
         let ctx = GuardContext {
-            other_member_names: vec!["Ope Joda".to_string()],
+            other_member_names: vec!["Samuel Iwebach".to_string()],
             transfer_category_id: Some("transfers".to_string()),
             ..Default::default()
         };
         let mut rows = vec![
-            tx("2026-09-07", "FROM JODA OPEMIPO OREOLUWA TO TOMI", "200000"),
+            tx("2026-09-07", "FROM SAMUEL IWEBACHA OYELARAN TO ADA", "2000"),
             tx("2026-09-08", "REFUND FROM SOMEONE ELSE", "10"),
         ];
-        rows[1].notes = Some("TO TOMI JODA".to_string());
+        rows[1].notes = Some("TO ADA BAKARE".to_string());
         let report = apply_transaction_guards(&mut rows, &ctx);
         assert_eq!(report.household_transfers, 1);
         assert_eq!(rows[0].category_id.as_deref(), Some("transfers"));
@@ -787,10 +885,10 @@ mod tests {
     #[test]
     fn household_rule_is_off_without_a_transfer_category() {
         let ctx = GuardContext {
-            other_member_names: vec!["Ope Joda".to_string()],
+            other_member_names: vec!["Samuel Iwebach".to_string()],
             ..Default::default()
         };
-        let mut rows = vec![tx("2026-09-07", "JODA OPEMIPO", "5")];
+        let mut rows = vec![tx("2026-09-07", "SAMUEL IWEBACHA", "5")];
         assert_eq!(
             apply_transaction_guards(&mut rows, &ctx).household_transfers,
             0
@@ -866,19 +964,19 @@ mod tests {
     fn history_beats_the_model_for_a_payee_at_a_fixed_amount() {
         let ctx = GuardContext {
             payee_history: vec![
-                history("Pinnacle Housing", "-208.32", "bills", 22),
-                history("Clubwise", "-41.99", "bills", 3),
+                history("Pinnacle Housing", "-200.00", "bills", 22),
+                history("Clubwise", "-45.00", "bills", 3),
                 history("Help to Buy", "-1.00", "borrowing", 4),
                 history("Help to Buy", "-1.00", "savings", 1),
-                history("Walter Hart", "-82.00", "personal-care", 1),
+                history("Walter Hart", "-80.00", "personal-care", 1),
             ],
             ..Default::default()
         };
         let mut rows = vec![
-            tx("2026-10-30", "Pinnacle Housing", "-208.32"),
-            tx("2026-11-02", "CLUBWISE", "-41.99"),
+            tx("2026-10-30", "Pinnacle Housing", "-200.00"),
+            tx("2026-11-02", "CLUBWISE", "-45.00"),
             tx("2026-11-02", "Help to Buy", "-1.00"),
-            tx("2026-12-04", "Walter Hart", "-82.00"),
+            tx("2026-12-04", "Walter Hart", "-80.00"),
             tx("2026-12-05", "Pinnacle Housing", "-300.00"),
         ];
         let report = apply_transaction_guards(&mut rows, &ctx);
@@ -897,6 +995,24 @@ mod tests {
             Some("model"),
             "a different amount is a different payment"
         );
+    }
+
+    /// Stored history keys on the description; when the model also fills a
+    /// shorter merchant, matching only the merchant would never fire, which
+    /// is the fault the guard was written for.
+    #[test]
+    fn history_fires_through_the_description_when_the_merchant_reads_differently() {
+        let ctx = GuardContext {
+            payee_history: vec![history("Pinnacle Housing", "-200.00", "bills", 3)],
+            ..Default::default()
+        };
+        let mut rows = vec![tx("2026-12-01", "PINNACLE HOUSING", "-200.00")];
+        rows[0].merchant = Some("Pinnacle".to_string());
+        assert_eq!(
+            apply_transaction_guards(&mut rows, &ctx).categories_from_history,
+            1
+        );
+        assert_eq!(rows[0].category_id.as_deref(), Some("bills"));
     }
 
     #[test]
@@ -956,27 +1072,69 @@ mod tests {
 
     #[test]
     fn pence_price_is_converted_and_the_value_follows() {
-        let last = vec![last_holding("FWRG", "930.44", "6460.00")];
-        let mut holdings = vec![priced("FWRG", "930.44", "694.20", "GBP")];
+        let last = vec![last_holding("FWRG", "120", "6000.00")];
+        let mut holdings = vec![priced("FWRG", "120", "5000", "GBP")];
         let notes = fix_pence_prices(&mut holdings, &mut [], &last);
-        assert_eq!(holdings[0].price_per_unit, Some(dec("6.942")));
-        assert_eq!(holdings[0].value, dec("930.44") * dec("6.942"));
+        assert_eq!(holdings[0].price_per_unit, Some(dec("50")));
+        assert_eq!(holdings[0].value, dec("120") * dec("50"));
         assert!(notes[0].contains("FWRG"));
     }
 
     #[test]
     fn right_prices_other_currencies_and_unknown_symbols_are_untouched() {
-        let last = vec![last_holding("FWRG", "930.44", "6460.00")];
+        let last = vec![last_holding("FWRG", "120", "6000.00")];
         let mut holdings = vec![
-            priced("FWRG", "930.44", "6.913", "GBP"),
-            priced("FWRG", "930.44", "694.20", "USD"),
-            priced("NEW", "1", "694.20", "GBP"),
+            priced("FWRG", "120", "50.5", "GBP"),
+            priced("FWRG", "120", "5000", "USD"),
+            priced("NEW", "1", "5000", "GBP"),
         ];
         let notes = fix_pence_prices(&mut holdings, &mut [], &last);
         assert!(notes.is_empty());
-        assert_eq!(holdings[0].price_per_unit, Some(dec("6.913")));
-        assert_eq!(holdings[1].price_per_unit, Some(dec("694.20")));
-        assert_eq!(holdings[2].price_per_unit, Some(dec("694.20")));
+        assert_eq!(holdings[0].price_per_unit, Some(dec("50.5")));
+        assert_eq!(holdings[1].price_per_unit, Some(dec("5000")));
+        assert_eq!(holdings[2].price_per_unit, Some(dec("5000")));
+    }
+
+    #[test]
+    fn an_event_price_about_100_times_the_last_one_is_converted_to_pounds() {
+        let last = vec![last_holding("FWRG", "100", "5000")];
+        let mut rows = vec![event("FWRG", "5000")];
+        let notes = fix_pence_prices(&mut [], &mut rows, &last);
+        assert_eq!(rows[0].price_per_share, "50");
+        assert!(notes[0].contains("converted"), "{}", notes[0]);
+    }
+
+    /// The ratio maths must not panic: one absurd row would lose the whole
+    /// parse (and what it cost) to a 500. Checked arithmetic leaves it alone.
+    #[test]
+    fn an_absurd_price_or_quantity_is_left_alone_instead_of_panicking() {
+        let last = vec![last_holding("FWRG", "0.0000000001", "5000000000000000000000000000")];
+        let mut holdings = vec![priced("FWRG", "10", "35", "GBP")];
+        let notes = fix_pence_prices(&mut holdings, &mut [], &last);
+        assert!(notes.is_empty());
+        assert_eq!(holdings[0].price_per_unit, Some(dec("35")));
+        assert!(matches!(
+            check_price(dec("5000000000000000000000000000"), dec("0.0000000001")),
+            PriceCheck::Fine
+        ));
+    }
+
+    #[test]
+    fn a_suspect_symbol_is_reported_once_with_its_biggest_deviation() {
+        let last = vec![last_holding("FWRG", "10", "70")]; // 7 each
+        let mut holdings = vec![
+            priced("FWRG", "10", "200", "GBP"),
+            priced("FWRG", "10", "350", "GBP"),
+        ];
+        let notes = fix_pence_prices(&mut holdings, &mut [], &last);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].matches("FWRG").count(), 1, "{}", notes[0]);
+        assert!(notes[0].contains("(x50)"), "{}", notes[0]);
+
+        let mut small = vec![priced("FWRG", "10", "0.30", "GBP")];
+        let notes = fix_pence_prices(&mut small, &mut [], &last);
+        assert_eq!(small[0].price_per_unit, Some(dec("0.30")));
+        assert!(notes[0].contains("(1/23.3)"), "{}", notes[0]);
     }
 
     #[test]
@@ -1041,27 +1199,64 @@ mod tests {
     #[test]
     fn derived_balance_that_follows_the_last_balance_and_transactions_is_kept() {
         let txs = vec![
-            tx("2026-11-12", "Salary", "11377.65"),
+            tx("2026-11-12", "Salary", "11000"),
             tx("2026-11-25", "Transfer", "-6500"),
         ];
-        let holdings = vec![cash("9900.54", "2026-11-30", true)];
-        let stored = stored_anchor("2026-11-11", "5022.89");
+        let holdings = vec![cash("9500", "2026-11-30", true)];
+        let stored = stored_anchor("2026-11-11", "5000");
         assert!(unreconciled_derived_balances(&holdings, &txs, &stored).is_empty());
     }
 
     #[test]
     fn derived_balance_off_by_a_pound_is_flagged_with_the_expected_figure() {
         let txs = vec![
-            tx("2026-11-12", "Salary", "11377.65"),
+            tx("2026-11-12", "Salary", "11000"),
             tx("2026-11-25", "Transfer", "-6500"),
             tx("2026-12-01", "Help to Buy", "-1"),
         ];
-        let holdings = vec![cash("9899.54", "2026-11-30", true)];
-        let stored = stored_anchor("2026-11-11", "5022.89");
+        let holdings = vec![cash("9499", "2026-11-30", true)];
+        let stored = stored_anchor("2026-11-11", "5000");
         let found = unreconciled_derived_balances(&holdings, &txs, &stored);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, 0);
-        assert!(found[0].1.contains("9900.54"), "{}", found[0].1);
+        assert!(found[0].1.contains("9500"), "{}", found[0].1);
+    }
+
+    /// A pot is a separate balance series, but transaction rows carry no
+    /// sub-account: judging the pot on the main account's spending would drop
+    /// a correct derived figure. It stays unjudged; the main series still is.
+    #[test]
+    fn a_derived_pot_balance_is_not_judged_on_the_main_account_transactions() {
+        let mut pot = holding("_CASH", HoldingType::Cash, "500", "2026-11-30", true);
+        pot.sub_account = Some("savings".to_string());
+        let txs = vec![tx("2026-11-15", "Spend", "-100")];
+        let stored = HashMap::from([
+            (
+                series_key("_CASH", Some("savings")),
+                vec![BalanceAnchor {
+                    as_of: dt("2026-11-11").date(),
+                    value: dec("500"),
+                }],
+            ),
+            (
+                series_key("_CASH", None),
+                vec![BalanceAnchor {
+                    as_of: dt("2026-11-11").date(),
+                    value: dec("500"),
+                }],
+            ),
+        ]);
+
+        let main = cash("400", "2026-11-30", true);
+        assert!(
+            unreconciled_derived_balances(&[pot.clone(), main], &txs, &stored).is_empty(),
+            "the pot's 500 is not made to pay for the main account's -100"
+        );
+
+        let wrong = cash("390", "2026-11-30", true);
+        let found = unreconciled_derived_balances(&[pot, wrong], &txs, &stored);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, 1, "the main series is still judged");
     }
 
     #[test]
@@ -1103,19 +1298,19 @@ mod tests {
 
     #[test]
     fn a_debt_may_reconcile_with_either_sign() {
-        let mut d = holding("_CASH", HoldingType::Debt, "13069.71", "2026-11-30", true);
+        let mut d = holding("_CASH", HoldingType::Debt, "13000", "2026-11-30", true);
         d.currency = "GBP".to_string();
-        let txs = vec![tx("2026-11-20", "Bupa", "-2601.20")];
-        let stored = stored_anchor("2026-11-15", "10468.51");
+        let txs = vec![tx("2026-11-20", "Interest", "-2600")];
+        let stored = stored_anchor("2026-11-15", "10400");
         assert!(unreconciled_derived_balances(&[d.clone()], &txs, &stored).is_empty());
         let negative = HashMap::from([(
             series_key("_CASH", None),
             vec![BalanceAnchor {
                 as_of: dt("2026-11-15").date(),
-                value: dec("-10468.51"),
+                value: dec("-10400"),
             }],
         )]);
-        d.value = dec("-13069.71");
+        d.value = dec("-13000");
         assert!(unreconciled_derived_balances(&[d], &txs, &negative).is_empty());
     }
 }

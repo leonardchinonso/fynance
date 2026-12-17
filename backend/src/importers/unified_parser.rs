@@ -1445,7 +1445,7 @@ mod tests {
         UnifiedContext {
             guards: GuardContext {
                 institution: "GTBank".to_string(),
-                other_member_names: vec!["Ope Joda".to_string()],
+                other_member_names: vec!["Samuel Iwebach".to_string()],
                 transfer_category_id: Some("transfers".to_string()),
                 ..Default::default()
             },
@@ -1456,7 +1456,7 @@ mod tests {
     #[test]
     fn post_validate_applies_the_transaction_guards_and_says_so() {
         let mut household = good_tx_json();
-        household["description"] = json!("FROM JODA OPEMIPO OREOLUWA TO TOMI");
+        household["description"] = json!("TRANSFER TO SAMUEL IWEBACHA FOR THE RENT");
         household["category_id"] = json!("mi-corazon");
         let mut charge = good_tx_json();
         charge["description"] = json!("GTBank");
@@ -1497,15 +1497,15 @@ mod tests {
                 symbol: "FWRG".to_string(),
                 name: "FWRG".to_string(),
                 holding_type: "etf".to_string(),
-                quantity: "930.44".to_string(),
+                quantity: "120".to_string(),
                 currency: "GBP".to_string(),
-                value: Some("6460.00".to_string()),
+                value: Some("6000.00".to_string()),
                 as_of: None,
             }],
             ..Default::default()
         };
-        let mut holding = holding_json("FWRG", "930.44");
-        holding["price_per_unit"] = json!("694.20");
+        let mut holding = holding_json("FWRG", "120");
+        holding["price_per_unit"] = json!("5000");
         holding["currency"] = json!("GBP");
         let raw = UnifiedRaw {
             holdings: vec![holding],
@@ -1514,7 +1514,7 @@ mod tests {
         let hints = make_hints(false, true, false);
         let extraction = post_validate(raw, &hints, "acct_test", &ctx).unwrap();
         let h = &extraction.holdings[0];
-        assert_eq!(h.price_per_unit.unwrap().to_string(), "6.942");
+        assert_eq!(h.price_per_unit.unwrap().to_string(), "50");
         assert!(extraction.notes.iter().any(|n| n.contains("FWRG")));
     }
 
@@ -1536,9 +1536,9 @@ mod tests {
     #[test]
     fn the_prompt_names_the_other_household_members() {
         let mut ctx = guard_ctx();
-        ctx.other_member_names = vec!["Ope Joda".to_string()];
+        ctx.other_member_names = vec!["Samuel Iwebach".to_string()];
         let prompt = build_unified_prompt(&make_hints(true, false, false), &ctx);
-        assert!(prompt.contains("Ope Joda"));
+        assert!(prompt.contains("Samuel Iwebach"));
         assert!(!prompt.contains("{{"));
     }
 }

@@ -1447,8 +1447,8 @@ mod tests {
             event_type: event_type.to_string(),
             symbol: "PLTR".to_string(),
             date: "2026-12-08T00:00:00".to_string(),
-            quantity: "135".to_string(),
-            price_per_share: "184.42".to_string(),
+            quantity: "120".to_string(),
+            price_per_share: "175".to_string(),
             total_value: None,
             fee: fee.to_string(),
             currency: "USD".to_string(),
@@ -1509,19 +1509,19 @@ mod tests {
     #[test]
     fn a_computed_balance_never_overwrites_a_stored_one() {
         let (db, _file) = guard_test_db();
-        db.upsert_holdings("acct", &[cash_snapshot("5138.16", "2026-09-30", false)])
+        db.upsert_holdings("acct", &[cash_snapshot("5000", "2026-09-30", false)])
             .unwrap();
         let preview = preview_of(
             &db,
             extraction_of(
                 vec![],
-                vec![cash_snapshot("5137.16", "2026-09-30", true)],
+                vec![cash_snapshot("4999", "2026-09-30", true)],
                 vec![],
             ),
         );
         let row = &preview.holdings.rows[0];
         assert_eq!(row.status, "duplicate");
-        assert_eq!(row.existing_value.as_deref(), Some("5138.16"));
+        assert_eq!(row.existing_value.as_deref(), Some("5000"));
         assert!(preview.holdings.payload.unwrap().holdings.is_empty());
         assert!(
             preview
@@ -1535,7 +1535,7 @@ mod tests {
             &db,
             extraction_of(
                 vec![],
-                vec![cash_snapshot("5137.16", "2026-09-30", false)],
+                vec![cash_snapshot("4999", "2026-09-30", false)],
                 vec![],
             ),
         );
@@ -1548,10 +1548,10 @@ mod tests {
     #[test]
     fn a_derived_balance_that_does_not_reconcile_is_dropped_with_the_figure_it_should_be() {
         let (db, _file) = guard_test_db();
-        db.upsert_holdings("acct", &[cash_snapshot("5022.89", "2026-11-11", false)])
+        db.upsert_holdings("acct", &[cash_snapshot("5000", "2026-11-11", false)])
             .unwrap();
         let transactions = vec![
-            statement_row("2026-11-12T00:00:00", "11377.65"),
+            statement_row("2026-11-12T00:00:00", "11000"),
             statement_row("2026-11-25T00:00:00", "-6500"),
             statement_row("2026-12-01T00:00:00", "-1"),
         ];
@@ -1560,7 +1560,7 @@ mod tests {
             extraction_of(
                 transactions.clone(),
                 vec![
-                    cash_snapshot("9899.54", "2026-11-30", true),
+                    cash_snapshot("9498", "2026-11-30", true),
                     cash_snapshot("5000", "2026-12-31", false),
                 ],
                 vec![],
@@ -1573,7 +1573,7 @@ mod tests {
         );
         assert_eq!(preview.holdings.rows[0].as_of, "2026-12-31T23:59:59");
         assert!(
-            preview.metadata.notes.iter().any(|n| n.contains("9900.54")),
+            preview.metadata.notes.iter().any(|n| n.contains("9500")),
             "{:?}",
             preview.metadata.notes
         );
@@ -1582,7 +1582,7 @@ mod tests {
             &db,
             extraction_of(
                 transactions,
-                vec![cash_snapshot("9900.54", "2026-11-30", true)],
+                vec![cash_snapshot("9500", "2026-11-30", true)],
                 vec![],
             ),
         );

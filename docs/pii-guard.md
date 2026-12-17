@@ -64,11 +64,25 @@ and ids; `NN-NN-NN` is also a date and a version range. Requiring the keyword
 nearby is the difference between a rule with zero false positives and one with
 dozens.
 
+## The private-name list (`local-name`)
+
+Names have no shape, so for names the only usable rule is an exact string read
+at run time from `scripts/pii_local.txt` — one entry per line, `#` comments
+allowed, path overridable with `FYNANCE_PII_LOCAL`. That file is **gitignored**:
+it holds the real strings, and a committed copy would be the leak dressed up as
+prevention. A listed string is matched case-insensitively anywhere in a scanned
+file (statements print names upper-case); entries under three characters are
+ignored as noise; an absent file just means none are configured. A failure
+reports `[local-name]` with the position only, never the name, and the run
+summary prints how many private strings loaded so "the list was not found" is
+visible rather than another silent pass.
+
 ## What a green run does and does NOT prove
 
 **A green run means no text in this repository is shaped like those four
-identifiers. It does not mean the repository is free of personal
-information.** Those are different claims and only the first is tested.
+identifiers, and none contains a string from your private list. It does not
+mean the repository is free of personal information.** Those are different
+claims, and only the first two are tested.
 
 All of the following pass clean, and you should not read a green tick as
 saying otherwise:
@@ -77,8 +91,9 @@ saying otherwise:
   distinguishes it from any other number in a document about money. This is
   the single most likely thing to leak, it is exactly what the original
   incident was, and this check cannot see it.
-- **A proper noun** — an employer, an accountant, a bank, an address. No shape
-  matches a name.
+- **A proper noun nobody listed** — an employer, an accountant, a bank, an
+  address. Only exact strings written into `scripts/pii_local.txt` are caught;
+  any other name passes every rule here.
 - **An account number on its own.** Bare 8-digit runs were measured and
   dropped (see below), so one sitting in prose without context passes.
 - **Anything in a file the scan does not read** — binary, oversized, or

@@ -26,6 +26,10 @@ frontend/.vite/
 # Local Capital Gains real data verification test
 backend/tests/capital_gains_real_data.rs
 
+# Local private-name list for scripts/check_pii.py: the real strings live on
+# this machine only and must never land in this public repository.
+scripts/pii_local.txt
+
 # Python bytecode cache (e.g. from scripts/check_api_docs.py)
 __pycache__/
 *.pyc

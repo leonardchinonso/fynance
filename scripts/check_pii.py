@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fails when a file in this repository contains something shaped like a real
-UK financial identifier: a UTR, a National Insurance number, a sort code or an
-IBAN.
+UK financial identifier — a UTR, a National Insurance number, a sort code or an
+IBAN — or one of the exact strings listed in the local private-name file
+(`scripts/pii_local.txt`, gitignored; see the section on it below).
 
 This repository is PUBLIC and its docs are about one person's actual tax
 affairs, so the working notes, plans and fixtures in it are written next to
@@ -47,8 +48,23 @@ Specifically, all of these pass clean:
     distinguishes it from any other number in a document about money. This is
     the single most likely thing to leak and this check cannot see it. It is
     also exactly what the incident that prompted this check was.
-  - **A proper noun.** An employer, an accountant, a bank branch, an address.
-    No shape matches a name.
+  - **A proper noun you did not list.** An employer, an accountant, a bank
+    branch, an address: no shape matches a name. The exact-string rule below
+    catches only the strings someone has written into the local private-name
+    file; a person or place nobody listed still passes every rule here.
+
+── The private-name list: exact strings, never shapes ───────────────────────
+
+Names carry no grammar a regex can match without drowning in false positives,
+so the only usable name rule is an exact string read from a LOCAL-ONLY file,
+`scripts/pii_local.txt` (override its path with `FYNANCE_PII_LOCAL`). That file
+is gitignored on purpose: it holds real names, and publishing the list "so the
+guard can catch them" would perform the exposure the guard exists to prevent.
+The check fires when a listed string appears anywhere in a scanned file, in
+any letter case (statements print names upper-case), and reports only
+`path:line:column [local-name]` — never the name itself. Entries shorter than
+three characters are ignored as unmatchable noise. An absent file means no
+private strings are configured; the shape rules run regardless.
   - **A number the check deliberately does not look for.** Bare 8-digit
     account numbers and £-prefixed figures were measured against this repo and
     dropped — see "Rules that were measured and dropped" below. An account
@@ -93,10 +109,12 @@ a mandatory comment saying why.
 Usage:
     python3 scripts/check_pii.py            # every file in the working tree
     python3 scripts/check_pii.py a.md b.rs  # just these
+    FYNANCE_PII_LOCAL=/path/to/names.txt python3 scripts/check_pii.py
 """
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import subprocess
@@ -129,6 +147,19 @@ def _repo_root() -> pathlib.Path:
 
 ROOT = _repo_root()
 ALLOWLIST_PATH = ROOT / "scripts" / "pii_allowlist.txt"
+
+# The private-name list. This path is gitignored: it holds real strings, and a
+# committed copy of it would be the leak dressed up as prevention. Override
+# with FYNANCE_PII_LOCAL for a checkout that keeps its list elsewhere.
+LOCAL_NAMES_PATH = pathlib.Path(
+    os.environ.get("FYNANCE_PII_LOCAL") or (ROOT / "scripts" / "pii_local.txt")
+)
+
+LOCAL_NAME_WHY = (
+    "matches a string from the local private-name list (scripts/pii_local.txt, "
+    "gitignored) that this public repository must never contain — replace it "
+    "with an invented fixture name and keep the real one out of the tree"
+)
 
 # How far from a digit-run the anchoring keyword may sit. Wide enough for
 # "UTR (Unique Taxpayer Reference): 1234567890" and a markdown table cell,
@@ -276,14 +307,37 @@ def load_allowlist() -> dict[str, set[str]]:
     return allowed
 
 
-def find_violations(text: str) -> list[tuple[int, int, str]]:
+def load_local_names(path: pathlib.Path | None = None) -> list[str]:
+    """Exact strings that must never appear in the repository.
+
+    Read from `scripts/pii_local.txt` (gitignored), one per line, `#` comments
+    allowed. Absent file means no private strings configured, not an error.
+    Returned lower-cased for case-insensitive matching; entries shorter than
+    three characters are dropped because they would fire on ordinary words.
+    """
+    path = path or LOCAL_NAMES_PATH
+    if not path.exists():
+        return []
+    names = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        name = raw.split("#", 1)[0].strip()
+        if len(name) >= 3:
+            names.append(name.lower())
+    return names
+
+
+def find_violations(
+    text: str, local_names: list[str] | None = None
+) -> list[tuple[int, int, str]]:
     """Every match in one file's text, as `(line, column, rule_ident)`.
 
     The matched text is deliberately NOT returned. Nothing downstream can
     print what it never received, which is a stronger guarantee than
-    remembering not to print it.
+    remembering not to print it. The same holds for `local_names`: matching
+    is case-insensitive substring search, and only the position is kept.
     """
     violations = []
+    names = local_names or ()
     for number, line in enumerate(text.splitlines(), start=1):
         for rule in RULES:
             for match in rule.regex.finditer(line):
@@ -292,6 +346,12 @@ def find_violations(text: str) -> list[tuple[int, int, str]]:
                 if rule.anchor and not _anchored(line, match, rule):
                     continue
                 violations.append((number, match.start() + 1, rule.ident))
+        folded = line.lower()
+        for name in names:
+            idx = folded.find(name)
+            while idx != -1:
+                violations.append((number, idx + 1, "local-name"))
+                idx = folded.find(name, idx + len(name))
     return sorted(violations)
 
 
@@ -358,6 +418,7 @@ def main(argv: list[str]) -> int:
     listed = explicit if explicit else scannable_paths()
     paths = [p for p in listed if is_scannable(p)]
     allowlist = load_allowlist()
+    local_names = load_local_names()
 
     failures: list[str] = []
     scanned = 0
@@ -374,19 +435,26 @@ def main(argv: list[str]) -> int:
 
         scanned += 1
         permitted = allowlist.get(path, set())
-        for line, column, ident in find_violations(contents):
+        for line, column, ident in find_violations(contents, local_names):
             if ident in permitted or "*" in permitted:
                 allowed_count += 1
                 continue
-            rule = next(r for r in RULES if r.ident == ident)
+            why = (
+                LOCAL_NAME_WHY
+                if ident == "local-name"
+                else next(r for r in RULES if r.ident == ident).why
+            )
             # path:line:column and the rule name ONLY. The matched value is
             # never printed — see the module docstring.
-            failures.append(f"{path}:{line}:{column}  [{ident}]\n    ↳ {rule.why}")
+            failures.append(f"{path}:{line}:{column}  [{ident}]\n    ↳ {why}")
 
     skipped = len(listed) - scanned
     coverage = f"Scanned {scanned} of {len(listed)} files"
     if skipped > 0:
         coverage += f" ({skipped} skipped: binary, oversized, or missing)"
+    # Counting the loaded private strings keeps "the list was never found" a
+    # visible state rather than another silent pass; only the count is shown.
+    coverage += f", {len(local_names)} private string(s) from the local list"
     allowed_note = (
         f" {allowed_count} match{'' if allowed_count == 1 else 'es'} allowlisted."
         if allowed_count
@@ -394,18 +462,22 @@ def main(argv: list[str]) -> int:
     )
 
     if not failures:
-        print(f"{coverage}: nothing is shaped like a UK financial identifier.{allowed_note}")
         print(
-            "Note: a green run means no text matches the four shapes checked. It does NOT "
-            "mean the repository is free of personal information — a bare number or a name "
-            "in a sentence passes every rule here. See scripts/check_pii.py."
+            f"{coverage}: nothing matches the identifier shapes or the private-name "
+            f"list.{allowed_note}"
+        )
+        print(
+            "Note: a green run means no text matches the checked shapes, and none contains "
+            "a string from the local private list. It does NOT mean the repository is free "
+            "of personal information — a bare number, or any name not on that list, passes "
+            "every rule here. See scripts/check_pii.py."
         )
         return 0
 
     print("\n\n".join(failures), file=sys.stderr)
     print(
-        f"\n{len(failures)} value{'' if len(failures) == 1 else 's'} shaped like a UK "
-        "financial identifier.\n\n"
+        f"\n{len(failures)} possible personal value{'' if len(failures) == 1 else 's'}: "
+        "shaped like a UK financial identifier, or matching the private-name list.\n\n"
         "This repository is PUBLIC. Replace the value with a clearly invented placeholder,\n"
         "or move it out of the repository entirely. The matched text is deliberately not\n"
         "printed above — CI logs are public too, so naming it here would repeat the exposure.\n"

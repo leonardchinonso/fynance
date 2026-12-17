@@ -9262,7 +9262,7 @@ mod investment_dedup_tests {
             event_type: event_type.to_string(),
             symbol: "PLTR".to_string(),
             date: "2026-08-11T00:00:00".to_string(),
-            quantity: "565".to_string(),
+            quantity: "500".to_string(),
             price_per_share: price.to_string(),
             fee: None,
             currency: "USD".to_string(),
@@ -9275,7 +9275,7 @@ mod investment_dedup_tests {
     fn zero_priced_row(event_type: &str) -> ParsedInvestmentRow {
         let mut row = make_inv_row(event_type, "PLTR");
         row.date = "2026-08-11T09:30:00".to_string();
-        row.quantity = "565".to_string();
+        row.quantity = "500".to_string();
         row.price_per_share = "0".to_string();
         row.currency = "USD".to_string();
         row
@@ -9288,7 +9288,7 @@ mod investment_dedup_tests {
     fn zero_priced_transfer_is_a_duplicate_of_the_stored_priced_one() {
         let (db, _file) = test_db();
         add_test_account(&db);
-        db.create_investment_event(&event_body("transfer", "174.94"))
+        db.create_investment_event(&event_body("transfer", "180"))
             .unwrap();
 
         let previews = db
@@ -9320,7 +9320,7 @@ mod investment_dedup_tests {
             .unwrap();
         assert_eq!(previews[0].status, TransactionPreviewStatus::New);
 
-        db.create_investment_event(&event_body("buy", "174.94"))
+        db.create_investment_event(&event_body("buy", "180"))
             .unwrap();
         let previews = db
             .dry_run_investments("acct-1", &[zero_priced_row("buy")], 0.70)
@@ -9330,7 +9330,7 @@ mod investment_dedup_tests {
             TransactionPreviewStatus::New,
             "only a transfer may borrow the stored price"
         );
-        db.create_investment_event(&event_body("transfer", "174.94"))
+        db.create_investment_event(&event_body("transfer", "180"))
             .unwrap();
         let mut other_quantity = zero_priced_row("transfer");
         other_quantity.quantity = "100".to_string();
@@ -9367,7 +9367,7 @@ mod investment_dedup_tests {
         let row = |date: &str, description: &str, category: Option<&str>| ImportTransaction {
             date: NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").unwrap(),
             description: description.to_string(),
-            amount: "-41.99".parse().unwrap(),
+            amount: "-45.00".parse().unwrap(),
             currency: Some("GBP".to_string()),
             category_id: category.map(str::to_string),
             category_source: category.map(|_| crate::model::CategorySource::Agent),
@@ -9393,7 +9393,7 @@ mod investment_dedup_tests {
         assert_eq!(history[0].payee, "clubwise");
         assert_eq!(history[0].count, 2, "the May row is before the cut-off");
         assert_eq!(history[0].category_id, bills.id);
-        assert_eq!(history[0].amount.to_string(), "-41.99");
+        assert_eq!(history[0].amount.to_string(), "-45.00");
         assert!(db.account_payee_history("other", since).unwrap().is_empty());
     }
 
