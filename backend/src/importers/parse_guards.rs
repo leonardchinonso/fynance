@@ -490,9 +490,13 @@ pub fn fix_pence_prices(
         ) else {
             continue;
         };
-        if let PriceCheck::Pence = check_price(price, last_price) {
-            row.price_per_share = tidy_decimal(&(price / Decimal::from(100)).to_string());
-            converted.push(row.symbol.clone());
+        match check_price(price, last_price) {
+            PriceCheck::Pence => {
+                row.price_per_share = tidy_decimal(&(price / Decimal::from(100)).to_string());
+                converted.push(row.symbol.clone());
+            }
+            PriceCheck::Suspect(ratio) => suspect.push(format!("{} (x{ratio})", row.symbol)),
+            PriceCheck::Fine => {}
         }
     }
 
@@ -991,6 +995,33 @@ mod tests {
         let notes = fix_pence_prices(&mut flagged, &mut [], &last);
         assert_eq!(flagged[0].price_per_unit, Some(dec("200")));
         assert!(notes[0].contains("check before importing"));
+    }
+
+    fn event(symbol: &str, price: &str) -> ParsedInvestmentRow {
+        ParsedInvestmentRow {
+            event_type: "buy".to_string(),
+            symbol: symbol.to_string(),
+            date: "2026-11-12T00:00:00".to_string(),
+            quantity: "10".to_string(),
+            price_per_share: price.to_string(),
+            total_value: None,
+            fee: "0".to_string(),
+            currency: "GBP".to_string(),
+            fee_currency: None,
+            notes: None,
+            row_confidence: 0.95,
+            source_file: None,
+        }
+    }
+
+    #[test]
+    fn an_event_price_far_off_but_not_by_100_is_reported_not_changed() {
+        let last = vec![last_holding("FWRG", "10", "70")];
+        let mut rows = vec![event("FWRG", "200")];
+        let notes = fix_pence_prices(&mut [], &mut rows, &last);
+        assert_eq!(rows[0].price_per_share, "200");
+        assert!(notes[0].contains("check before importing"));
+        assert!(notes[0].contains("FWRG (x28.6)"), "{}", notes[0]);
     }
 
     fn cash(value: &str, as_of: &str, derived: bool) -> Holding {
