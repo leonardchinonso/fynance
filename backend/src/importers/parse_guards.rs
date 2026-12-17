@@ -429,8 +429,7 @@ fn last_unit_price(last: &[HoldingSummary], symbol: &str) -> Option<Decimal> {
     let held = last.iter().find(|h| h.symbol == symbol)?;
     let quantity: Decimal = held.quantity.parse().ok()?;
     let value: Decimal = held.value.as_deref()?.parse().ok()?;
-    (quantity > Decimal::ZERO && value > Decimal::ZERO)
-        .then(|| value.checked_div(quantity))?
+    (quantity > Decimal::ZERO && value > Decimal::ZERO).then(|| value.checked_div(quantity))?
 }
 
 enum PriceCheck {
@@ -828,7 +827,10 @@ mod tests {
     fn mentions_name_needs_every_part_and_only_borrows_tokens_for_long_parts() {
         let hay = words("FROM ADAOLA BAKARE TO SAMUEL IWEBACHA");
         assert!(mentions_name(&hay, "Samuel Iwebach")); // long part inside a longer token
-        assert!(mentions_name(&words("PAYMENT TO SAM IWEBACHA"), "Sam Iwebach"));
+        assert!(mentions_name(
+            &words("PAYMENT TO SAM IWEBACHA"),
+            "Sam Iwebach"
+        ));
         assert!(!mentions_name(&hay, "Sam Bakare"), "no whole word for sam");
         assert!(!mentions_name(&hay, "Ada Olowe"), "no whole word for ada");
         let shop = words("IWEBACHA CREATIVE STUDIO");
@@ -1108,7 +1110,11 @@ mod tests {
     /// parse (and what it cost) to a 500. Checked arithmetic leaves it alone.
     #[test]
     fn an_absurd_price_or_quantity_is_left_alone_instead_of_panicking() {
-        let last = vec![last_holding("FWRG", "0.0000000001", "5000000000000000000000000000")];
+        let last = vec![last_holding(
+            "FWRG",
+            "0.0000000001",
+            "5000000000000000000000000000",
+        )];
         let mut holdings = vec![priced("FWRG", "10", "35", "GBP")];
         let notes = fix_pence_prices(&mut holdings, &mut [], &last);
         assert!(notes.is_empty());
