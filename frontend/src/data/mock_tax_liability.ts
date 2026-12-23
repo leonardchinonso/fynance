@@ -1,5 +1,5 @@
 import type { TaxLiability } from "@/bindings/TaxLiability"
-import { absMoney, isPositiveMoney, subMoney } from "@/lib/money"
+import { absMoney, isPositiveMoney, scaleMoney, subMoney, toCents } from "@/lib/money"
 
 // Synthetic fixture for mock mode with internally consistent made-up figures.
 // It does not match the mock payslips. `earlierYears` is the tax_inputs amount of PAYE
@@ -9,6 +9,7 @@ export function mockTaxLiability(taxYear: string, profileId: string, earlierYear
   const hasEarlierYears = isPositiveMoney(earlierYears)
   const totalPaid = subMoney("5400.00", earlierYears)
   const balance = subMoney("5526.00", totalPaid)
+  const poaRequired = toCents(balance) >= 100000 && toCents(totalPaid) * 5 <= toCents("5526.00") * 4
   const earlierYearsLabel = "Less: PAYE collected for earlier years through the tax code"
   return {
     tax_year: taxYear,
@@ -51,8 +52,13 @@ export function mockTaxLiability(taxYear: string, profileId: string, earlierYear
     outcome: "due",
     balance_due_by: `${startYear + 2}-01-31`,
     payments_on_account: {
-      required: false, relevant_amount: balance, each: "0.00", due_dates: [],
-      reason: "The bill is below the payments on account threshold.",
+      required: poaRequired,
+      relevant_amount: balance,
+      each: poaRequired ? scaleMoney(balance, 0.5) : "0.00",
+      due_dates: poaRequired ? [`${startYear + 2}-01-31`, `${startYear + 2}-07-31`] : [],
+      reason: poaRequired
+        ? "The part of the bill not taken at source is 1,000.00 or more and no more than 80% of the income tax was taken at source, so payments on account are normally due for the next year."
+        : "The part of the bill not taken at source is under 1,000.00.",
     },
     student_loan: {
       deducted_by_employer: "900.00", postgraduate_deducted_by_employer: "0.00",
@@ -82,8 +88,9 @@ export function mockTaxLiability(taxYear: string, profileId: string, earlierYear
             kind: "deduction" as const,
           }]
         : []),
+      { key: "total_paid", label: "Total already paid", amount: totalPaid, kind: "subtotal" },
       { key: "balance", label: "Balance to pay", amount: balance, kind: "total" },
     ],
-    warnings: ["Capital gains tax is not included because no disposals were found."],
+    warnings: [],
   }
 }

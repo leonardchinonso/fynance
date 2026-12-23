@@ -55,9 +55,11 @@ export function stepLabel(s: { kind: string; label: string }): string {
   return s.kind === "deduction" && !/^less\b/i.test(s.label) ? `Less: ${s.label}` : s.label
 }
 
-/** Tax paid rows print without a sign: the one negative row is labelled "Less: ...", which already says subtract. */
-export function paidLineAmount(amount: string): string {
-  return absMoney(amount)
+export const EARLIER_YEARS_KEY = "earlier_years_underpaid_in_code"
+
+/** Only the earlier-years line is printed unsigned, because its "Less: ..." label already says subtract. */
+export function paidLineAmount(line: { key: string; amount: string }): string {
+  return line.key === EARLIER_YEARS_KEY ? absMoney(line.amount) : line.amount
 }
 
 export const ROUNDING_NOTE =

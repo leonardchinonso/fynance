@@ -148,7 +148,7 @@ function Balance({ liability }: { liability: TaxLiability }) {
       {liability.tax_paid.map((p) => (
         <div key={p.key} className="flex justify-between">
           <span className="text-muted-foreground">{p.label}</span>
-          <Money amount={paidLineAmount(p.amount)} currency={currency} />
+          <Money amount={paidLineAmount(p)} currency={currency} />
         </div>
       ))}
       <div className="flex justify-between border-t pt-1">

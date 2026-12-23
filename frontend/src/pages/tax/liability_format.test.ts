@@ -30,9 +30,10 @@ describe("treatmentRank", () => {
 })
 
 describe("paidLineAmount", () => {
-  it("prints a negative paid line as its magnitude and leaves the others alone", () => {
-    expect(paidLineAmount("-100.00")).toBe("100.00")
-    expect(paidLineAmount("300.00")).toBe("300.00")
+  it("prints the earlier years line as its magnitude and leaves every other line alone", () => {
+    expect(paidLineAmount({ key: "earlier_years_underpaid_in_code", amount: "-100.00" })).toBe("100.00")
+    expect(paidLineAmount({ key: "paye:x", amount: "300.00" })).toBe("300.00")
+    expect(paidLineAmount({ key: "paye:x", amount: "-50.00" })).toBe("-50.00")
   })
 })
 

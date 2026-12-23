@@ -149,7 +149,7 @@ describe("buildTaxPack computation", () => {
 
   it("keeps the scope footnote as the one place the caveat lives", () => {
     const c = build(summary(), records, mockTaxLiability("2025-26", "p1")).computation!
-    expect(c.warnings).toEqual(["Capital gains tax is not included because no disposals were found."])
+    expect(c.warnings).toEqual([])
     expect(c.notes.join(" ")).toContain("England, Wales and Northern Ireland rates only")
   })
 
@@ -160,9 +160,9 @@ describe("buildTaxPack computation", () => {
   })
 
   it("appends liability warnings to attention without duplicates", () => {
-    const l = mockTaxLiability("2025-26", "p1")
-    const pack = build(summary({}, [l.warnings[0]]), records, l)
-    expect(pack.attention.filter((a) => a === l.warnings[0])).toHaveLength(1)
+    const l: TaxLiability = { ...mockTaxLiability("2025-26", "p1"), warnings: ["Made-up warning"] }
+    const pack = build(summary({}, ["Made-up warning"]), records, l)
+    expect(pack.attention.filter((a) => a === "Made-up warning")).toHaveLength(1)
   })
 
   it("records why the computation is missing when the liability is null", () => {

@@ -249,7 +249,7 @@ Inputs are in the preferred currency (the summary already converts).
 11. **Class 4** on total self-employment profit: main rate between the lower and upper profits
     limits, additional rate above.
 12. **CGT** via `tax::compute_tax` (D10).
-13. `total_liability = income_tax + class4 + cgt_tax`. `total_paid = PAYE + at source + POA paid`.
+13. `total_liability = income_tax + class4 + cgt_tax`. `total_paid = PAYE - earlier_years_underpaid_in_code + at source + POA paid`.
     `balance = total_liability - total_paid` (positive due by 31 January after the year ends,
     negative refund, zero nil).
 14. **Payments on account** per D12.
@@ -257,7 +257,8 @@ Inputs are in the preferred currency (the summary already converts).
     there is taxable interest from a category named like investments (keep it simple: one static
     note when no dividend legs exist and taxable interest is non-zero); trading loss; property or
     other sources ignored; Class 2 not included when there is self-employment profit; Gift Aid
-    charge when `income_tax + cgt_tax < G - net`; England/Wales/NI rates assumed.
+    charge when `income_tax + cgt_tax < G - net`; earlier years amount larger than the PAYE recorded
+    (scope caveats live in the footnote, D14).
 
 ## Response contract (`TaxLiability`, ts-rs exported, money as decimal strings)
 

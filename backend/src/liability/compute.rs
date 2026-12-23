@@ -23,6 +23,7 @@ use crate::model::{TaxConfigEntry, TaxInputs};
 use crate::tax::{DisposalForTax, compute_tax};
 
 const ZERO: Decimal = Decimal::ZERO;
+const EARLIER_YEARS_KEY: &str = "earlier_years_underpaid_in_code";
 
 /// Income by character, in the preferred currency, plus the net Gift Aid gift.
 #[derive(Debug, Clone, Copy)]
@@ -554,7 +555,7 @@ pub fn assemble(g: Gathered, p: &IncomeTaxParams) -> TaxLiability {
     let earlier_years = g.stored_inputs.earlier_years_underpaid_in_code;
     if earlier_years > ZERO {
         tax_paid.push(TaxPaidLine {
-            key: "earlier_years_underpaid_in_code".to_string(),
+            key: EARLIER_YEARS_KEY.to_string(),
             label: "Less: PAYE collected for earlier years through the tax code".to_string(),
             amount: -earlier_years,
         });
@@ -847,12 +848,16 @@ fn build_steps(
         StepKind::Total,
     ));
     for line in tax_paid {
-        let reduces_credit = line.amount < ZERO;
+        let earlier_years = line.key == EARLIER_YEARS_KEY;
         steps.push(step(
             &format!("paid:{}", line.key),
             line.label.clone(),
-            Some(line.amount.abs()),
-            reduces_credit.then(|| {
+            Some(if earlier_years {
+                line.amount.abs()
+            } else {
+                line.amount
+            }),
+            earlier_years.then(|| {
                 "Taken off the PAYE above, so it is not credited against this year's bill"
                     .to_string()
             }),
@@ -1372,6 +1377,21 @@ mod tests {
         assert!(with.payments_on_account.required, "71.8% at source");
         assert_eq!(with.payments_on_account.relevant_amount, d("9432.00"));
         assert_eq!(with.payments_on_account.each, d("4716.00"));
+    }
+
+    #[test]
+    fn a_negative_employer_paye_line_keeps_its_sign_and_gets_no_detail() {
+        let mut g = gathered(vec![item("pay", "20000", LiabilityTreatment::NonSavings)]);
+        g.paye = vec![paye_line("-50")];
+        let l = assemble(g, &params_2025_26());
+        let step = l
+            .steps
+            .iter()
+            .find(|s| s.key == "paid:paye:a")
+            .expect("the PAYE step");
+        assert_eq!(step.amount, Some(d("-50")));
+        assert!(step.detail.is_none());
+        assert_eq!(l.total_paid, d("-50"));
     }
 
     #[test]

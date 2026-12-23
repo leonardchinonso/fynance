@@ -319,7 +319,7 @@ export function computationPack(l: TaxLiability): ComputationPack {
       tax: fmt(s.tax, c),
     })),
     cgtLine: cgtLine(l),
-    taxPaid: l.tax_paid.map((p) => ({ label: p.label, amount: fmt(paidLineAmount(p.amount), c) })),
+    taxPaid: l.tax_paid.map((p) => ({ label: p.label, amount: fmt(paidLineAmount(p), c) })),
     totalPaid: fmt(l.total_paid, c),
     balance: {
       label: balanceLabel(l.outcome),

@@ -262,6 +262,16 @@ async function runView(browser, view) {
   await businessCard.waitFor({ timeout: 15000 })
   await shot(page, `preview_${label}_10b_tax_page`)
 
+  // 11a1. Earlier-years input on the computation card: saving it adds the "Less:" line.
+  const liab = page.locator("[data-slot=card]").filter({ hasText: "Tax computation for" }).first()
+  await liab
+    .locator("label", { hasText: "Underpaid tax for earlier years included in your tax code" })
+    .locator("input")
+    .fill("100")
+  await liab.getByRole("button", { name: "Save" }).click()
+  await liab.getByText("Less: PAYE collected for earlier years through the tax code").first().waitFor({ timeout: 10000 })
+  await shot(page, `preview_${label}_10b1_earlier_years`)
+
   // 11a2. RSU vests: the two seeded vests add up to the payslip line, so
   //       "Link suggested" links both and the row reads Matched.
   const rsuTable = page.getByRole("heading", { name: /^RSU vests$/ }).locator("xpath=..")
