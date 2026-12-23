@@ -140,6 +140,7 @@ fn import_payslip(
                 currency: None,
                 basis: i.basis,
                 label: i.label.clone(),
+                investment_event_ids: None,
                 investment_event_id: None,
             })
             .collect(),

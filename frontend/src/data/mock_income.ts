@@ -114,7 +114,7 @@ function toItems(prefix: string, inputs: IncomeLineItemInput[], currency: string
     currency: i.currency ?? currency,
     basis: i.basis,
     label: i.label,
-    investment_event_id: i.investment_event_id,
+    investment_event_ids: [...new Set([...(i.investment_event_ids ?? []), ...(i.investment_event_id ? [i.investment_event_id] : [])])],
   }))
 }
 
@@ -155,6 +155,7 @@ export class MockIncomeStore {
   records: IncomeRecord[] = []
   checks: IncomeCheck[] = []
   readonly vestEventId = "mock_inv_alex_vest_current"
+  readonly earlierVestEventId = "mock_inv_alex_vest_earlier"
   readonly seedTaxYear: string
   private readonly startYear: number
 
@@ -165,9 +166,14 @@ export class MockIncomeStore {
     this.seed(today)
   }
 
-  /** The vest event the seeded RSU payslip is meant to link to. */
+  /** The later of the two vest events the seeded RSU payslip is meant to link to. */
   vestEventDate(): string {
     return ymd(this.startYear, 7, 31)
+  }
+
+  /** The earlier one; together they add up to the seeded RSU line. */
+  earlierVestEventDate(): string {
+    return ymd(this.startYear, 6, 15)
   }
 
   private now(): string {
@@ -388,19 +394,54 @@ export class MockIncomeStore {
     const src = this.sources.find((s) => s.id === rec.source_id)
     const accounts = new Set(src ? accountsOfProfile(src.profile_id) : [])
     const anchor = Date.parse(`${rec.pay_date ?? rec.period_end}T00:00:00`)
-    const line = rec.line_items.find((i) => i.line_type === "rsu_vest_value")
-    return investments
+    const lines = rec.line_items
+      .filter((i) => i.line_type === "rsu_vest_value")
+      .sort((x, y) => Number(y.amount) - Number(x.amount))
+    const linkedHere = new Set(lines.flatMap((i) => i.investment_event_ids))
+    const linkedOutside = new Set(
+      this.records.filter((r) => r.id !== rec.id).flatMap((r) => r.line_items.flatMap((i) => i.investment_event_ids)),
+    )
+    const day = 86_400_000
+    const near = investments
       .filter((e) => e.event_type === "vest" && accounts.has(e.account_id))
-      .filter((e) => Math.abs(Date.parse(e.date.slice(0, 10) + "T00:00:00") - anchor) <= 7 * 86_400_000)
-      .map((e) => {
-        const value = eventGbp(e)
-        const matched = line ? Math.abs(value - Number(line.amount)) <= 1 : false
-        return {
-          investment_event_id: e.id, account_name: e.account_id, symbol: e.symbol, date: e.date.slice(0, 10),
-          quantity: e.quantity, price_per_share: e.price_per_share, currency: e.currency,
-          value_gbp: value.toFixed(2), status: matched ? "matched" : "mismatch",
-        } satisfies VestCandidate
+      .filter((e) => {
+        const t = Date.parse(e.date.slice(0, 10) + "T00:00:00")
+        return linkedHere.has(e.id) || (!linkedOutside.has(e.id) && t >= anchor - 60 * day && t <= anchor + 7 * day)
       })
+      .sort((x, y) => x.date.localeCompare(y.date))
+    const lineOf = new Map<string, IncomeLineItem>()
+    const sums = new Map<string, number>()
+    const pool = near.slice(-16)
+    for (const line of lines) {
+      const target = Number(line.amount)
+      const tolerance = Math.max(1, target * 0.005)
+      const free = pool.filter((e) => {
+        if (lineOf.has(e.id)) return false
+        return !lines.some((other) => other.id !== line.id && other.investment_event_ids.includes(e.id))
+      })
+      let best: InvestmentEvent[] = []
+      let bestDiff = Infinity
+      for (let mask = 1; mask < 1 << free.length; mask++) {
+        const subset = free.filter((_, n) => mask & (1 << n))
+        const diff = Math.abs(subset.reduce((sum, e) => sum + eventGbp(e), 0) - target)
+        if (diff <= tolerance && (diff < bestDiff || (diff === bestDiff && subset.length < best.length))) {
+          best = subset
+          bestDiff = diff
+        }
+      }
+      for (const e of best) lineOf.set(e.id, line)
+      sums.set(line.id, best.reduce((sum, e) => sum + eventGbp(e), 0))
+    }
+    return near.map((e) => {
+      const line = lineOf.get(e.id)
+      return {
+        investment_event_id: e.id, account_name: e.account_id, symbol: e.symbol, date: e.date.slice(0, 10),
+        quantity: e.quantity, price_per_share: e.price_per_share, currency: e.currency,
+        value_gbp: eventGbp(e).toFixed(2), line_item_id: line?.id,
+        status: line && Math.abs((sums.get(line.id) ?? 0) - Number(line.amount)) <= Math.max(1, Number(line.amount) * 0.005)
+          ? "matched" : "mismatch",
+      } satisfies VestCandidate
+    })
   }
 
   // ── Summary ─────────────────────────────────────────────────────
@@ -502,12 +543,15 @@ export class MockIncomeStore {
     }
     const rsu: RsuVestSummary[] = recs.flatMap((r) =>
       r.line_items.filter((i) => i.line_type === "rsu_vest_value").map((i) => {
-        const event = i.investment_event_id ? investments.find((e) => e.id === i.investment_event_id) : undefined
-        const value = event ? eventGbp(event) : undefined
-        const status: RsuVestSummary["status"] = !event ? "unlinked" : Math.abs((value ?? 0) - Number(i.amount)) <= 1 ? "matched" : "mismatch"
+        const events = investments.filter((e) => i.investment_event_ids.includes(e.id))
+        const total = events.reduce((sum, e) => sum + eventGbp(e), 0)
+        const difference = total - Number(i.amount)
+        const tolerance = Math.max(1, Number(i.amount) * 0.005)
+        const status: RsuVestSummary["status"] = events.length === 0 ? "unlinked" : Math.abs(difference) <= tolerance ? "matched" : "mismatch"
         return {
-          record_id: r.id, line_item_id: i.id, vest_value: i.amount, investment_event_id: i.investment_event_id,
-          event_value: value === undefined ? undefined : value.toFixed(2), status,
+          record_id: r.id, line_item_id: i.id, vest_value: i.amount, investment_event_ids: i.investment_event_ids,
+          event_value: events.length ? total.toFixed(2) : undefined,
+          difference: events.length ? difference.toFixed(2) : undefined, status,
         }
       }),
     )

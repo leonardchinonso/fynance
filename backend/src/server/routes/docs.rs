@@ -314,7 +314,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                 },
                 "IncomeLineItem": {
                     "type": "object",
-                    "required": ["id", "line_type", "amount", "currency", "basis"],
+                    "required": ["id", "line_type", "amount", "currency", "basis", "investment_event_ids"],
                     "properties": {
                         "id": { "type": "string" },
                         "line_type": { "type": "string", "description": "See GET /api/income/line-types." },
@@ -322,7 +322,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                         "currency": { "type": "string", "example": "GBP" },
                         "basis": { "type": "string", "enum": ["period", "year_to_date"], "description": "year_to_date lines are stored but never summed." },
                         "label": { "type": "string", "description": "As printed on the document." },
-                        "investment_event_id": { "type": "string", "description": "rsu_vest_value only: the linked `vest` investment event." }
+                        "investment_event_ids": { "type": "array", "items": { "type": "string" }, "description": "rsu_vest_value only: the linked `vest` investment events (one payslip line can cover several vests)." }
                     }
                 },
                 "IncomeRecord": {
@@ -372,7 +372,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                                     "currency": { "type": "string", "description": "Defaults to the record's currency." },
                                     "basis": { "type": "string", "enum": ["period", "year_to_date"], "default": "period" },
                                     "label": { "type": "string" },
-                                    "investment_event_id": { "type": "string" }
+                                    "investment_event_ids": { "type": "array", "items": { "type": "string" }, "description": "rsu_vest_value only. The older single `investment_event_id` is still accepted and merged in." }
                                 }
                             }
                         }
@@ -478,7 +478,8 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                         "price_per_share": { "type": "string" },
                         "currency": { "type": "string" },
                         "value_gbp": { "type": "string", "description": "quantity x price at the vest-date rate, in the preferred currency." },
-                        "status": { "type": "string", "enum": ["matched", "mismatch"], "description": "matched when within 1 of the record's vest lines." }
+                        "line_item_id": { "type": "string", "description": "The record's rsu_vest_value line the server suggests this event for. Absent when the event is in no suggestion." },
+                        "status": { "type": "string", "enum": ["matched", "mismatch"], "description": "matched when the suggested events of line_item_id together are within tolerance of that line; mismatch when line_item_id is absent." }
                     }
                 },
                 "TaxYearSummary": {
@@ -501,7 +502,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                             "type": "array",
                             "items": {
                                 "type": "object",
-                                "description": "source_id, name, paye_reference?, record_count, months_covered, boxes {pay, tax, student_loan, postgraduate_loan}, shown {gross_pay, employee_ni, employee_pension, rsu_vest_value, rsu_tax, net_pay}, check? {check_id, pay, tax, pay_difference, tax_difference, status: matched|gap|adjusted}, rsu [{record_id, line_item_id, vest_value, investment_event_id?, event_value?, status: unlinked|matched|mismatch}]."
+                                "description": "source_id, name, paye_reference?, record_count, months_covered, boxes {pay, tax, student_loan, postgraduate_loan}, shown {gross_pay, employee_ni, employee_pension, rsu_vest_value, rsu_tax, net_pay}, check? {check_id, pay, tax, pay_difference, tax_difference, status: matched|gap|adjusted}, rsu [{record_id, line_item_id, vest_value, investment_event_ids, event_value? (sum), difference? (event_value - vest_value), status: unlinked|matched|mismatch}]."
                             }
                         },
                         "self_employment": {
@@ -1509,7 +1510,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
         "/api/income/vest-candidates": {
             "get": {
                 "summary": "RSU vest candidates for a payslip",
-                "description": "`vest` investment events of the source profile within 7 days of the record pay date (else period end). `matched` when the event value in the preferred currency is within 1 of the record vest lines. Empty when the record has no rsu_vest_value line.",
+                "description": "`vest` investment events of the source profile from 60 days before to 7 days after the record pay date (else period end), plus events already linked from the record's lines, minus events linked from other records. Each rsu_vest_value line (largest first) is suggested the subset of events whose summed value is closest to it within tolerance (the larger of 1 and 0.5% of the line): those events carry its `line_item_id`. `matched` when the suggested events of that line together are within tolerance. Empty when the record has no rsu_vest_value line.",
                 "parameters": [
                     { "name": "record_id", "in": "query", "required": true, "schema": { "type": "string" }, "description": "Income record id." }
                 ],
@@ -1605,7 +1606,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
             "post": {
                 "summary": "Create an income record",
                 "security": [{ "bearerAuth": [] }],
-                "description": "The tax year is derived server-side. Refused: unknown source, bad dates, period_end before period_start, a non-employment period crossing a tax year, a negative amount, a line type not valid for the source type, an investment_event_id that is not a vest event, unknown transaction ids, an unknown currency.",
+                "description": "The tax year is derived server-side. Refused: unknown source, bad dates, period_end before period_start, a non-employment period crossing a tax year, a negative amount, a line type not valid for the source type, an investment_event_ids entry that is not a vest event or is linked from two lines of one record, unknown transaction ids, an unknown currency.",
                 "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IncomeRecordPayload" } } } },
                 "responses": {
                     "201": { "description": "The created record.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IncomeRecord" } } } },

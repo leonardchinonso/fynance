@@ -6979,6 +6979,17 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         }
     }
 
+    // ── 20. Copy single vest links into income_line_item_vests ──
+    // The table itself comes from schema.sql. Idempotent: lines are only ever
+    // rewritten whole (new ids, legacy column NULL), so re-copying cannot
+    // resurrect a link the user removed.
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO income_line_item_vests (line_item_id, investment_event_id)
+         SELECT id, investment_event_id FROM income_line_items
+         WHERE investment_event_id IS NOT NULL
+           AND investment_event_id IN (SELECT id FROM investments)",
+    )?;
+
     Ok(())
 }
 

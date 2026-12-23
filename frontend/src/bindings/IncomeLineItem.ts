@@ -9,6 +9,6 @@ export type IncomeLineItem = { id: string, line_type: IncomeLineType,
  */
 amount: string, currency: string, basis: IncomeBasis, label?: string, 
 /**
- * `rsu_vest_value` only: the linked `vest` investment event.
+ * `rsu_vest_value` only: the linked `vest` investment events.
  */
-investment_event_id?: string, };
+investment_event_ids: Array<string>, };

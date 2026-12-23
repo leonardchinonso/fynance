@@ -1893,10 +1893,9 @@ pub struct IncomeLineItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub label: Option<String>,
-    /// `rsu_vest_value` only: the linked `vest` investment event.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub investment_event_id: Option<String>,
+    /// `rsu_vest_value` only: the linked `vest` investment events.
+    #[serde(default)]
+    pub investment_event_ids: Vec<String>,
 }
 
 /// A line item in a request body. `currency` defaults to the record's.
@@ -1915,9 +1914,32 @@ pub struct IncomeLineItemInput {
     #[serde(default)]
     #[ts(optional)]
     pub label: Option<String>,
+    /// `rsu_vest_value` only: the linked `vest` investment events.
+    #[serde(default)]
+    #[ts(optional)]
+    pub investment_event_ids: Option<Vec<String>>,
+    /// Older single-link form; merged into `investment_event_ids`.
     #[serde(default)]
     #[ts(optional)]
     pub investment_event_id: Option<String>,
+}
+
+impl IncomeLineItemInput {
+    /// Linked event ids from both request fields, in order, without repeats.
+    pub fn event_ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for id in self
+            .investment_event_ids
+            .iter()
+            .flatten()
+            .chain(self.investment_event_id.iter())
+        {
+            if !out.contains(id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
 }
 
 fn default_income_basis() -> IncomeBasis {
@@ -2159,6 +2181,13 @@ pub struct VestCandidate {
     #[serde(with = "rust_decimal::serde::str")]
     #[ts(type = "string")]
     pub value_gbp: Decimal,
+    /// The record's `rsu_vest_value` line the server suggests this event for;
+    /// absent when the event is not part of any suggestion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub line_item_id: Option<String>,
+    /// Whether the suggested line's events together match its value; always
+    /// `mismatch` when `line_item_id` is absent.
     pub status: VestMatchStatus,
 }
 
@@ -2511,9 +2540,9 @@ pub struct RsuVestSummary {
     #[serde(with = "rust_decimal::serde::str")]
     #[ts(type = "string")]
     pub vest_value: Decimal,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub investment_event_id: Option<String>,
+    pub investment_event_ids: Vec<String>,
+    /// Sum of the linked events' values at their vest dates; absent when
+    /// nothing is linked.
     #[serde(
         with = "rust_decimal::serde::str_option",
         default,
@@ -2521,6 +2550,14 @@ pub struct RsuVestSummary {
     )]
     #[ts(optional, type = "string")]
     pub event_value: Option<Decimal>,
+    /// `event_value - vest_value`; absent when nothing is linked.
+    #[serde(
+        with = "rust_decimal::serde::str_option",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, type = "string")]
+    pub difference: Option<Decimal>,
     pub status: RsuLinkStatus,
 }
 

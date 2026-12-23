@@ -168,7 +168,8 @@ export class MockApiService implements ApiService {
     mockEvent("mock_inv_vusa_sell_1", "t212-isa-alex", "sell", "VUSA", "2024-09-15T10:00:00", "30.0000", "85.50", "1.00", "GBP"),
     mockEvent("mock_inv_aapl_buy_1", "t212-isa-sam", "buy", "AAPL", "2024-06-20T14:30:00", "40.0000", "126.40", "0.00", "USD"),
     mockEvent("mock_inv_aapl_vest_1", "t212-isa-sam", "vest", "AAPL", "2024-10-01T00:00:00", "25.0000", "150.00", null, "USD"),
-    mockEvent(this.income.vestEventId, "t212-isa-alex", "vest", "AAPL", `${this.income.vestEventDate()}T00:00:00`, "20.0000", "125.00", null, "USD"),
+    mockEvent(this.income.earlierVestEventId, "t212-isa-alex", "vest", "AAPL", `${this.income.earlierVestEventDate()}T00:00:00`, "12.0000", "125.00", null, "USD"),
+    mockEvent(this.income.vestEventId, "t212-isa-alex", "vest", "AAPL", `${this.income.vestEventDate()}T00:00:00`, "9.0000", "125.00", null, "USD"),
     mockEvent("mock_inv_aapl_sell_1", "t212-isa-sam", "sell", "AAPL", "2025-01-29T15:30:00", "10.0000", "150.00", "0.50", "USD"),
   ]
 

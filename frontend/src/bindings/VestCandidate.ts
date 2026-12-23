@@ -12,4 +12,13 @@ date: string, quantity: string, price_per_share: string, currency: string,
 /**
  * quantity x price at the vest-date rate, in the preferred currency.
  */
-value_gbp: string, status: VestMatchStatus, };
+value_gbp: string, 
+/**
+ * The record's `rsu_vest_value` line the server suggests this event for.
+ */
+line_item_id?: string, 
+/**
+ * Whether the suggested line's events together match its value; always
+ * `mismatch` when `line_item_id` is absent.
+ */
+status: VestMatchStatus, };

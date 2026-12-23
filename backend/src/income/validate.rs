@@ -1,6 +1,8 @@
 //! Validation shared by the income routes and by the import and sync writers.
 //! Every failure is a 400 with a specific code.
 
+use std::collections::HashSet;
+
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
@@ -71,6 +73,7 @@ fn validate_line_items(
     kind: IncomeRecordKind,
     items: &[IncomeLineItemInput],
 ) -> Result<(), AppError> {
+    let mut linked: HashSet<String> = HashSet::new();
     for item in items {
         if !item.line_type.valid_for(source.source_type) {
             return Err(AppError::bad_request(
@@ -91,14 +94,15 @@ fn validate_line_items(
         if let Some(c) = item.currency.as_deref() {
             validate_currency(db, c)?;
         }
-        if let Some(event_id) = item.investment_event_id.as_deref() {
-            if item.line_type != IncomeLineType::RsuVestValue {
-                return Err(AppError::bad_request(
-                    "investment_event_id is only valid on rsu_vest_value lines",
-                    "invalid_investment_event",
-                ));
-            }
-            match db.get_investment_event(event_id)? {
+        let event_ids = item.event_ids();
+        if !event_ids.is_empty() && item.line_type != IncomeLineType::RsuVestValue {
+            return Err(AppError::bad_request(
+                "investment_event_ids are only valid on rsu_vest_value lines",
+                "invalid_investment_event",
+            ));
+        }
+        for event_id in event_ids {
+            match db.get_investment_event(&event_id)? {
                 Some(ev) if ev.event_type == InvestmentEventType::Vest => {}
                 _ => {
                     return Err(AppError::bad_request(
@@ -106,6 +110,12 @@ fn validate_line_items(
                         "invalid_investment_event",
                     ));
                 }
+            }
+            if !linked.insert(event_id.clone()) {
+                return Err(AppError::bad_request(
+                    format!("investment event {event_id} is linked from two lines"),
+                    "invalid_investment_event",
+                ));
             }
         }
     }

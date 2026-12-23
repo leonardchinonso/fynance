@@ -979,7 +979,281 @@ async fn vest_candidates_match_by_value_and_link_survives_only_vest_events() {
         None,
     )
     .await;
-    assert!(after["line_items"][0].get("investment_event_id").is_none());
+    assert_eq!(after["line_items"][0]["investment_event_ids"], json!([]));
+}
+
+#[tokio::test]
+async fn one_vest_line_links_many_events_and_suggests_them() {
+    let (app, db_shared) = test_router();
+    let ids: Vec<String> = {
+        let db = db_shared.lock().unwrap();
+        make_account(&db, "broker", "Broker A", &["alex"]);
+        [
+            ("2025-03-03T00:00:00", "10"),
+            ("2025-03-17T00:00:00", "20"),
+            ("2025-04-01T00:00:00", "5"),
+        ]
+        .iter()
+        .map(|(date, qty)| {
+            db.create_investment_event(&CreateInvestmentEventBody {
+                account_id: "broker".to_string(),
+                event_type: "vest".to_string(),
+                symbol: "ACME".to_string(),
+                date: date.to_string(),
+                quantity: qty.to_string(),
+                price_per_share: "100".to_string(),
+                fee: None,
+                currency: "GBP".to_string(),
+                fee_currency: None,
+                notes: None,
+                source_document_ids: Vec::new(),
+            })
+            .unwrap()
+            .0
+            .id
+        })
+        .collect()
+    };
+    let src = make_source(&app, "alex", "employment", "Employer A").await;
+
+    // Two vests (1000 + 2000) are paid as one line of 3000.30, within tolerance.
+    let (status, rec) = post_record(
+        &app,
+        payslip(
+            &src,
+            "2025-05-01",
+            "2025-05-31",
+            "2025-05-09",
+            json!([{ "line_type": "rsu_vest_value", "amount": "3000.30",
+                     "investment_event_ids": [ids[0], ids[1], ids[0]] }]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rec}");
+    assert_eq!(
+        rec["line_items"][0]["investment_event_ids"],
+        json!([ids[0], ids[1]])
+    );
+    let rid = rec["id"].as_str().unwrap();
+
+    // A record update that resends the lines keeps the links.
+    let (status, upd) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/income-records/{rid}"),
+        Some(json!({ "line_items": rec["line_items"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{upd}");
+    assert_eq!(
+        upd["line_items"][0]["investment_event_ids"],
+        json!([ids[0], ids[1]])
+    );
+
+    let s = summary(&app, "alex", "2025-26").await;
+    let row = &s["employment"][0]["rsu"][0];
+    assert_eq!(row["status"], "matched");
+    assert_eq!(row["investment_event_ids"], json!([ids[0], ids[1]]));
+    assert_dec(&row["event_value"], "3000");
+    assert_dec(&row["difference"], "-0.3");
+
+    let (_, cands) = call(
+        &app,
+        Method::GET,
+        &format!("/api/income/vest-candidates?record_id={rid}"),
+        None,
+    )
+    .await;
+    let items = cands["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    let line_id = upd["line_items"][0]["id"].clone();
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item["investment_event_id"], ids[i]);
+        if i < 2 {
+            assert_eq!(item["line_item_id"], line_id);
+            assert_eq!(item["status"], "matched");
+        } else {
+            assert!(item.get("line_item_id").is_none());
+            assert_eq!(item["status"], "mismatch");
+        }
+    }
+
+    // The same event cannot sit on two lines of one record.
+    let (status, body) = post_record(
+        &app,
+        payslip(
+            &src,
+            "2025-05-01",
+            "2025-05-31",
+            "2025-05-10",
+            json!([
+                { "line_type": "rsu_vest_value", "amount": "1000", "investment_event_ids": [ids[0]] },
+                { "line_type": "rsu_vest_value", "amount": "500", "investment_event_ids": [ids[0]] }
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid_investment_event");
+
+    // Drop the first record so its links do not hold the events.
+    let (status, _) = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/income-records/{rid}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // An unlinked line gets the matching subset suggested.
+    let (_, rec3) = post_record(
+        &app,
+        payslip(
+            &src,
+            "2025-05-01",
+            "2025-05-31",
+            "2025-05-11",
+            json!([{ "line_type": "rsu_vest_value", "amount": "2500" }]),
+        ),
+    )
+    .await;
+    let rid3 = rec3["id"].as_str().unwrap();
+    let (_, cands3) = call(
+        &app,
+        Method::GET,
+        &format!("/api/income/vest-candidates?record_id={rid3}"),
+        None,
+    )
+    .await;
+    let suggested: Vec<&str> = cands3["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get("line_item_id").is_some())
+        .map(|c| c["investment_event_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(suggested, vec![ids[1].as_str(), ids[2].as_str()]);
+
+    // A wrong existing link is not carried into the suggestion.
+    let (_, rec4) = post_record(
+        &app,
+        payslip(
+            &src,
+            "2025-05-01",
+            "2025-05-31",
+            "2025-05-12",
+            json!([{ "line_type": "rsu_vest_value", "amount": "2500",
+                     "investment_event_ids": [ids[0]] }]),
+        ),
+    )
+    .await;
+    let rid4 = rec4["id"].as_str().unwrap();
+    let suggest = |cands: &serde_json::Value| -> Vec<String> {
+        cands["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c.get("line_item_id").is_some())
+            .map(|c| c["investment_event_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, cands4) = call(
+        &app,
+        Method::GET,
+        &format!("/api/income/vest-candidates?record_id={rid4}"),
+        None,
+    )
+    .await;
+    assert_eq!(suggest(&cands4), vec![ids[1].clone(), ids[2].clone()]);
+    assert_eq!(cands4["items"].as_array().unwrap().len(), 3);
+
+    // Events linked from another record are left out of this record's candidates.
+    let (status, upd3) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/income-records/{rid3}"),
+        Some(
+            json!({ "line_items": [{ "line_type": "rsu_vest_value", "amount": "2500",
+                     "investment_event_ids": [ids[1], ids[2]] }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{upd3}");
+    let (_, cands4) = call(
+        &app,
+        Method::GET,
+        &format!("/api/income/vest-candidates?record_id={rid4}"),
+        None,
+    )
+    .await;
+    let listed: Vec<&str> = cands4["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["investment_event_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, vec![ids[0].as_str()]);
+    assert!(suggest(&cands4).is_empty());
+}
+
+#[tokio::test]
+async fn legacy_single_vest_links_are_copied_into_the_join_table() {
+    let path = tempdir().unwrap().keep().join("legacy_vest_link.db");
+    let db = Db::open(&path).unwrap();
+    db.create_profile("alex", "Alex").unwrap();
+    make_account(&db, "broker", "Broker A", &["alex"]);
+    let (vest, _) = db
+        .create_investment_event(&CreateInvestmentEventBody {
+            account_id: "broker".to_string(),
+            event_type: "vest".to_string(),
+            symbol: "ACME".to_string(),
+            date: "2025-05-26T00:00:00".to_string(),
+            quantity: "10".to_string(),
+            price_per_share: "50".to_string(),
+            fee: None,
+            currency: "GBP".to_string(),
+            fee_currency: None,
+            notes: None,
+            source_document_ids: Vec::new(),
+        })
+        .unwrap();
+    let app = build_router(Arc::new(Mutex::new(db)), true);
+    let src = make_source(&app, "alex", "employment", "Employer A").await;
+    let (status, rec) = post_record(
+        &app,
+        payslip(
+            &src,
+            "2025-05-01",
+            "2025-05-31",
+            "2025-05-28",
+            json!([{ "line_type": "rsu_vest_value", "amount": "500" }]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rec}");
+    let rid = rec["id"].as_str().unwrap().to_string();
+    drop(app);
+
+    // An old database holds the link only in the single column.
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE income_line_items SET investment_event_id = ?1 WHERE record_id = ?2",
+            [&vest.id, &rid],
+        )
+        .unwrap();
+    }
+    let db = Db::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let copied: i64 = conn
+        .query_row("SELECT COUNT(*) FROM income_line_item_vests", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(copied, 1);
+    let rec = db.get_income_record(&rid).unwrap().unwrap();
+    assert_eq!(rec.line_items[0].investment_event_ids, vec![vest.id]);
 }
 
 // ── Reference integrity ──────────────────────────────────────────────────────

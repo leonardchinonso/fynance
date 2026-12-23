@@ -131,7 +131,13 @@ CREATE TABLE income_line_items (
   currency TEXT NOT NULL,
   basis TEXT NOT NULL DEFAULT 'period',  -- period | year_to_date (YTD is never summed)
   label TEXT,                         -- as printed
-  investment_event_id TEXT REFERENCES investments(id) ON DELETE SET NULL  -- rsu_vest_value only
+  investment_event_id TEXT REFERENCES investments(id) ON DELETE SET NULL  -- legacy single link: read, never written
+);
+-- rsu_vest_value lines link to many vest events
+CREATE TABLE income_line_item_vests (
+  line_item_id TEXT NOT NULL REFERENCES income_line_items(id) ON DELETE CASCADE,
+  investment_event_id TEXT NOT NULL REFERENCES investments(id) ON DELETE CASCADE,
+  PRIMARY KEY (line_item_id, investment_event_id)
 );
 CREATE INDEX idx_income_line_items_record ON income_line_items(record_id);
 
@@ -180,7 +186,7 @@ Employment (`source_type = employment`):
 | `student_loan` | SA100 student loan repayments deducted by employer | |
 | `postgraduate_loan` | SA100 same section | |
 | `employee_pension` | — (shown) | |
-| `rsu_vest_value` | — (inside taxable pay already; shown and checked) | may carry `investment_event_id` |
+| `rsu_vest_value` | — (inside taxable pay already; shown and checked) | may carry `investment_event_ids` (many vests, join table `income_line_item_vests`) |
 | `rsu_tax` | — ("of which" breakdown of `paye_tax`; never added again) | |
 | `net_pay` | — (shown, used for bank-credit link) | |
 | `other_payment`, `other_deduction` | — (shown) | |
@@ -248,7 +254,7 @@ amounts are allowed on `year_end_adjustment` records only (validated), and the d
                   boxes: { pay, tax, student_loan, postgraduate_loan },      // SA102 values
                   shown: { gross_pay, employee_ni, employee_pension, rsu_vest_value, rsu_tax, net_pay },
                   check?: { check_id, pay, tax, pay_difference, tax_difference, status: matched|gap|adjusted },
-                  rsu: [ { record_id, line_item_id, vest_value, investment_event_id?, event_value?, status: unlinked|matched|mismatch } ] } ],
+                  rsu: [ { record_id, line_item_id, vest_value, investment_event_ids, event_value?, difference?, status: unlinked|matched|mismatch } ] } ],
   self_employment: [ { source_id, name, months_covered, turnover, expenses_by_line_type: {..},
                        total_expenses, net_profit, trading_allowance_better: bool,
                        bank_expenses: { mapped_total, unmapped: [{category_id, name, total}] },
@@ -268,10 +274,14 @@ Decimal sums in Rust (do not `SUM(CAST AS REAL)` new money legs). Trading allowa
 in the line-type module; `trading_allowance_better = turnover > 0 && total_expenses < 1000`.
 
 **RSU vest candidates.** For a record with an `rsu_vest_value` line: `vest` investment events of
-accounts owned by the source's profile, dated within ±7 days of `pay_date` (else period). Return
+accounts owned by the source's profile, dated from 60 days before to 7 days after `pay_date` (else
+period), plus events already linked from the record's lines, minus events linked from other records.
+Payroll books a quarter's vests on one payslip, so a line links to many events. Return
 `{investment_event_id, account_name, symbol, date, quantity, price_per_share, currency,
-value_gbp}`. Status `matched` when the event's GBP value (qty × price, `convert_as_of` at vest date)
-equals the line amount within £1; else `mismatch`. Aligning the cost basis is a frontend action via
+value_gbp, line_item_id?, status}`. Each `rsu_vest_value` line (largest first) is suggested the subset
+of events whose summed GBP value (qty × price, `convert_as_of` at vest date) is closest to the line
+within tolerance (the larger of £1 and 0.5% of the line); only those events carry `line_item_id`, and
+status is `matched` for them, else `mismatch`. Aligning the cost basis is a frontend action via
 the existing `PATCH /api/investments/:id` (set `price_per_share = vest_value / quantity` in the
 event's currency, converted back at the vest-date rate) behind a confirm dialog; no new backend route.
 

@@ -262,6 +262,15 @@ async function runView(browser, view) {
   await businessCard.waitFor({ timeout: 15000 })
   await shot(page, `preview_${label}_10b_tax_page`)
 
+  // 11a2. RSU vests: the two seeded vests add up to the payslip line, so
+  //       "Link suggested" links both and the row reads Matched.
+  const rsuTable = page.getByRole("heading", { name: /^RSU vests$/ }).locator("xpath=..")
+  await rsuTable.waitFor({ timeout: 15000 })
+  await rsuTable.getByRole("button", { name: /^link suggested$/i }).click()
+  await rsuTable.getByText(/2 vest events linked/i).waitFor({ timeout: 10000 })
+  await rsuTable.getByText(/^matched$/i).waitFor({ timeout: 10000 })
+  await shot(page, `preview_${label}_10b2_rsu_linked`)
+
 
   // 11b. Tax-document import: landing card -> profile -> upload -> review ->
   //      bank-credit chip remove/re-accept -> save -> summary linking to /reports/tax.

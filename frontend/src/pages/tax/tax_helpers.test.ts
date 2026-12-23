@@ -29,7 +29,7 @@ function record(
     id, source_id: "s1", kind: "period", period_start: period_end.slice(0, 8) + "01", period_end,
     tax_year: "2025-26", currency: "GBP", transaction_ids: [], document_ids: [], origin: "manual",
     line_items: lines.map(([line_type, amount, basis], i) => ({
-      id: `${id}_${i}`, line_type, amount, currency: "GBP", basis: basis ?? "period",
+      id: `${id}_${i}`, line_type, amount, currency: "GBP", basis: basis ?? "period", investment_event_ids: [],
     })),
     created_at: "", updated_at: "", ...extra,
   }
