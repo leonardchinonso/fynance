@@ -17,7 +17,7 @@ import {
   columnTotals, missingMonths, recordCell, recordMonth, sortRecords, visibleColumns,
 } from "../tax_helpers"
 import {
-  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, ratePercent, stepLabel, treatmentRank,
+  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, paidLineAmount, ratePercent, stepLabel, treatmentRank,
 } from "../liability_format"
 import { fmt } from "./pdf_format"
 
@@ -319,7 +319,7 @@ export function computationPack(l: TaxLiability): ComputationPack {
       tax: fmt(s.tax, c),
     })),
     cgtLine: cgtLine(l),
-    taxPaid: l.tax_paid.map((p) => ({ label: p.label, amount: fmt(p.amount, c) })),
+    taxPaid: l.tax_paid.map((p) => ({ label: p.label, amount: fmt(paidLineAmount(p), c) })),
     totalPaid: fmt(l.total_paid, c),
     balance: {
       label: balanceLabel(l.outcome),

@@ -702,6 +702,12 @@ pub struct TaxInputs {
     #[serde(with = "rust_decimal::serde::str", default)]
     #[ts(type = "string")]
     pub payments_on_account_paid: Decimal,
+    /// PAYE collected this year through the tax code for tax underpaid in
+    /// earlier years (SA100 "Underpaid tax for earlier years included in your
+    /// tax code"). Taken off the PAYE credited against this year's bill.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    #[ts(type = "string")]
+    pub earlier_years_underpaid_in_code: Decimal,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
@@ -724,6 +730,9 @@ pub struct PutTaxInputsPayload {
     #[serde(with = "rust_decimal::serde::str_option", default)]
     #[ts(optional, type = "string | null")]
     pub payments_on_account_paid: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str_option", default)]
+    #[ts(optional, type = "string | null")]
+    pub earlier_years_underpaid_in_code: Option<Decimal>,
 }
 
 /// A *suggested* brought-forward loss figure, derived from prior-year losses

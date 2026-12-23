@@ -36,4 +36,10 @@ tax_deducted_at_source: string,
 /**
  * Payments on account already made towards this tax year's bill.
  */
-payments_on_account_paid: string, updated_at: string | null, };
+payments_on_account_paid: string, 
+/**
+ * PAYE collected this year through the tax code for tax underpaid in
+ * earlier years (SA100 "Underpaid tax for earlier years included in your
+ * tax code"). Taken off the PAYE credited against this year's bill.
+ */
+earlier_years_underpaid_in_code: string, updated_at: string | null, };

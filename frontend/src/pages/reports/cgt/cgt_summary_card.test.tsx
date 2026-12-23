@@ -42,6 +42,7 @@ const taxInputs: TaxInputs = {
   aea_claimed: true,
   tax_deducted_at_source: "0",
   payments_on_account_paid: "0",
+  earlier_years_underpaid_in_code: "0",
   updated_at: null,
 }
 

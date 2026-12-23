@@ -397,6 +397,7 @@ mod tests {
             aea_claimed,
             tax_deducted_at_source: Decimal::ZERO,
             payments_on_account_paid: Decimal::ZERO,
+            earlier_years_underpaid_in_code: Decimal::ZERO,
             updated_at: None,
         }
     }

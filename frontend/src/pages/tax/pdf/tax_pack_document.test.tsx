@@ -68,6 +68,19 @@ describe("TaxPackDocument", () => {
     expect(JSON.stringify(pages[1].props.children)).toContain("Tax return pack")
   })
 
+  it("prints the earlier years line on the computation page and says nothing is outstanding when there are no warnings", () => {
+    const label = "Less: PAYE collected for earlier years through the tax code"
+    const computation: ComputationPack = {
+      ...COMPUTATION,
+      taxPaid: [...COMPUTATION.taxPaid, { label, amount: "£1,000.00" }],
+      warnings: [],
+    }
+    const pack: TaxPack = { ...PACK, computation, attention: [] }
+    const pages = TaxPackDocument({ pack }).props.children as { props: { children: unknown } }[]
+    expect(JSON.stringify(pages[0].props.children)).toContain(label)
+    expect(JSON.stringify(pages[1].props.children)).toContain("Nothing outstanding.")
+  })
+
   it("prints a clear line when the computation is unavailable", async () => {
     const pack: TaxPack = { ...PACK, computation: null, computationError: "The tax computation is unavailable" }
     const pages = TaxPackDocument({ pack }).props.children as { props: { children: unknown } }[]

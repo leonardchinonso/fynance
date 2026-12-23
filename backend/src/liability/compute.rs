@@ -23,6 +23,7 @@ use crate::model::{TaxConfigEntry, TaxInputs};
 use crate::tax::{DisposalForTax, compute_tax};
 
 const ZERO: Decimal = Decimal::ZERO;
+const EARLIER_YEARS_KEY: &str = "earlier_years_underpaid_in_code";
 
 /// Income by character, in the preferred currency, plus the net Gift Aid gift.
 #[derive(Debug, Clone, Copy)]
@@ -551,6 +552,14 @@ pub fn assemble(g: Gathered, p: &IncomeTaxParams) -> TaxLiability {
     let paye_total: Decimal = tax_paid.iter().map(|l| l.amount).sum();
     let at_source = g.stored_inputs.tax_deducted_at_source;
     let on_account = g.stored_inputs.payments_on_account_paid;
+    let earlier_years = g.stored_inputs.earlier_years_underpaid_in_code;
+    if earlier_years > ZERO {
+        tax_paid.push(TaxPaidLine {
+            key: EARLIER_YEARS_KEY.to_string(),
+            label: "Less: PAYE collected for earlier years through the tax code".to_string(),
+            amount: -earlier_years,
+        });
+    }
     if at_source > ZERO {
         tax_paid.push(TaxPaidLine {
             key: "tax_deducted_at_source".to_string(),
@@ -565,7 +574,8 @@ pub fn assemble(g: Gathered, p: &IncomeTaxParams) -> TaxLiability {
             amount: on_account,
         });
     }
-    let total_paid = paye_total + at_source + on_account;
+    let paye_credited = paye_total - earlier_years;
+    let total_paid = paye_credited + at_source + on_account;
     let balance = total_liability - total_paid;
     let outcome = match balance.cmp(&ZERO) {
         std::cmp::Ordering::Greater => LiabilityOutcome::Due,
@@ -579,7 +589,7 @@ pub fn assemble(g: Gathered, p: &IncomeTaxParams) -> TaxLiability {
     let poa = payments_on_account(
         p,
         it.income_tax + class4_total,
-        paye_total + at_source,
+        paye_credited.max(ZERO) + at_source,
         &g.end_date,
     );
 
@@ -594,10 +604,12 @@ pub fn assemble(g: Gathered, p: &IncomeTaxParams) -> TaxLiability {
                 .to_string(),
         );
     }
-    warnings.push(
-        "England, Wales and Northern Ireland rates are used. Scottish income tax rates are not modelled. Benefits in kind (P11D) are not included, and PAYE from payslips may include amounts collected for other years through the tax code."
-            .to_string(),
-    );
+    if earlier_years > paye_total {
+        warnings.push(
+            "The earlier years amount is larger than the PAYE recorded for this year. Check it."
+                .to_string(),
+        );
+    }
     let mut seen = std::collections::HashSet::new();
     warnings.retain(|w| seen.insert(w.clone()));
 
@@ -836,11 +848,19 @@ fn build_steps(
         StepKind::Total,
     ));
     for line in tax_paid {
+        let earlier_years = line.key == EARLIER_YEARS_KEY;
         steps.push(step(
             &format!("paid:{}", line.key),
             line.label.clone(),
-            Some(line.amount),
-            None,
+            Some(if earlier_years {
+                line.amount.abs()
+            } else {
+                line.amount
+            }),
+            earlier_years.then(|| {
+                "Taken off the PAYE above, so it is not credited against this year's bill"
+                    .to_string()
+            }),
             StepKind::Deduction,
         ));
     }
@@ -951,6 +971,7 @@ mod tests {
                 aea_claimed: true,
                 tax_deducted_at_source: ZERO,
                 payments_on_account_paid: ZERO,
+                earlier_years_underpaid_in_code: ZERO,
                 updated_at: None,
             },
             warnings: vec![],
@@ -1267,6 +1288,123 @@ mod tests {
         assert_eq!(
             l.steps.last().map(|s| (s.key.as_str(), s.amount)),
             Some(("balance", Some(d("14.00"))))
+        );
+    }
+
+    fn paye_line(amount: &str) -> TaxPaidLine {
+        TaxPaidLine {
+            key: "paye:a".to_string(),
+            label: "PAYE".to_string(),
+            amount: d(amount),
+        }
+    }
+
+    #[test]
+    fn a_plain_employment_liability_has_no_warnings() {
+        let mut g = gathered(vec![item("pay", "30000", LiabilityTreatment::NonSavings)]);
+        g.paye = vec![paye_line("3000")];
+        let l = assemble(g, &params_2025_26());
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+    }
+
+    #[test]
+    fn earlier_years_in_the_tax_code_are_taken_off_the_paye_credited() {
+        let p = params_2025_26();
+        let build = |earlier_years: &str| {
+            let mut g = gathered(vec![
+                item("pay", "14000", LiabilityTreatment::NonSavings),
+                item("interest", "3000", LiabilityTreatment::Savings),
+            ]);
+            g.paye = vec![paye_line("300.00")];
+            g.stored_inputs.earlier_years_underpaid_in_code = d(earlier_years);
+            assemble(g, &p)
+        };
+        let without = build("0");
+        let with = build("100.00");
+
+        assert_eq!(without.tax_paid.len(), 1);
+        assert_eq!(with.tax_paid.len(), 2);
+        let line = &with.tax_paid[1];
+        assert_eq!(line.key, "earlier_years_underpaid_in_code");
+        assert_eq!(
+            line.label,
+            "Less: PAYE collected for earlier years through the tax code"
+        );
+        assert_eq!(line.amount, d("-100.00"));
+        assert_eq!(
+            with.tax_paid.iter().map(|l| l.amount).sum::<Decimal>(),
+            with.total_paid
+        );
+        assert_eq!(with.total_paid, d("200.00"));
+        assert_eq!(with.balance, without.balance + d("100.00"));
+        assert_eq!(with.balance, d("86.00"));
+        assert_eq!(with.outcome, LiabilityOutcome::Due);
+        assert_eq!(with.balance_due_by.as_deref(), Some("2027-01-31"));
+        assert_eq!(without.outcome, LiabilityOutcome::Refund);
+        assert!(with.warnings.is_empty(), "{:?}", with.warnings);
+
+        let step = with
+            .steps
+            .iter()
+            .find(|s| s.key == "paid:earlier_years_underpaid_in_code")
+            .expect("its own step");
+        assert_eq!(step.label, line.label);
+        assert_eq!(step.amount, Some(d("100.00")));
+        assert_eq!(step.kind, StepKind::Deduction);
+        assert!(step.detail.is_some());
+        assert!(
+            without
+                .steps
+                .iter()
+                .all(|s| s.key != "paid:earlier_years_underpaid_in_code")
+        );
+    }
+
+    #[test]
+    fn payments_on_account_use_the_paye_left_after_earlier_years() {
+        let p = params_2025_26();
+        let build = |earlier_years: &str| {
+            let mut g = gathered(vec![item("pay", "110000", LiabilityTreatment::NonSavings)]);
+            g.paye = vec![paye_line("32000")];
+            g.stored_inputs.earlier_years_underpaid_in_code = d(earlier_years);
+            assemble(g, &p)
+        };
+        let without = build("0");
+        assert!(!without.payments_on_account.required, "95.7% at source");
+
+        let with = build("8000");
+        assert_eq!(with.balance, d("9432.00"));
+        assert!(with.payments_on_account.required, "71.8% at source");
+        assert_eq!(with.payments_on_account.relevant_amount, d("9432.00"));
+        assert_eq!(with.payments_on_account.each, d("4716.00"));
+    }
+
+    #[test]
+    fn a_negative_employer_paye_line_keeps_its_sign_and_gets_no_detail() {
+        let mut g = gathered(vec![item("pay", "20000", LiabilityTreatment::NonSavings)]);
+        g.paye = vec![paye_line("-50")];
+        let l = assemble(g, &params_2025_26());
+        let step = l
+            .steps
+            .iter()
+            .find(|s| s.key == "paid:paye:a")
+            .expect("the PAYE step");
+        assert_eq!(step.amount, Some(d("-50")));
+        assert!(step.detail.is_none());
+        assert_eq!(l.total_paid, d("-50"));
+    }
+
+    #[test]
+    fn earlier_years_larger_than_the_paye_is_flagged_not_capped() {
+        let mut g = gathered(vec![item("pay", "20000", LiabilityTreatment::NonSavings)]);
+        g.paye = vec![paye_line("500")];
+        g.stored_inputs.earlier_years_underpaid_in_code = d("800");
+        let l = assemble(g, &params_2025_26());
+        assert_eq!(l.total_paid, d("-300"));
+        assert!(
+            l.warnings
+                .iter()
+                .any(|w| w.contains("earlier years amount is larger"))
         );
     }
 

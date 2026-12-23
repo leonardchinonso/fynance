@@ -83,6 +83,9 @@ PutTaxConfigPayload); `backend/src/server/mod.rs` route block; `frontend/src/pag
 - **D5. `tax_inputs` gains two user-entered columns:** `tax_deducted_at_source` (tax withheld on
   interest or other income, default 0) and `payments_on_account_paid` (payments on account already
   made towards this year, default 0). Both reduce the balance. Probe-based migration block 20.
+  A third, `earlier_years_underpaid_in_code` (default 0), is the part of this year's PAYE collected
+  for earlier years through the tax code; it is shown as its own negative `tax_paid` line and
+  taken off the PAYE credited, so it raises the balance rather than reducing it.
 - **D6. PAYE comes from the summed payslip records, never directly from the P60.** The figure is
   `Σ employment[].boxes.tax` from the existing summary (period records plus any year-end
   adjustment), which honours plan 30's "checks are compared, never summed". When a P60 check has
@@ -129,6 +132,12 @@ PutTaxConfigPayload); `backend/src/server/mod.rs` route block; `frontend/src/pag
   Income Child Benefit Charge, foreign tax credit relief or Gift Aid carry-back.
 - **D15. Endpoint.** `GET /api/tax/liability/:tax_year?profile_id=` returning `TaxLiability`. The
   Tax page and the PDF call the same endpoint through the same service method.
+- **D16. One-page Summary PDF.** The Tax page download offers "Full calculation" (the pack) and
+  "Summary": one A4 page laid out like HMRC's tax calculation summary (income by type, tax by
+  band, tax deducted, Class 4, capital gains, payments on account, the balance). It is built from
+  the same `TaxLiability` with no backend change; the only sums are presentational, in whole cents,
+  and the last line is `balance` as returned. Foreign interest prints "-" because it is not
+  recorded separately.
 
 ## Open questions (recommended answer in bold; "yes" accepts all)
 
@@ -246,7 +255,7 @@ Inputs are in the preferred currency (the summary already converts).
 11. **Class 4** on total self-employment profit: main rate between the lower and upper profits
     limits, additional rate above.
 12. **CGT** via `tax::compute_tax` (D10).
-13. `total_liability = income_tax + class4 + cgt_tax`. `total_paid = PAYE + at source + POA paid`.
+13. `total_liability = income_tax + class4 + cgt_tax`. `total_paid = PAYE - earlier_years_underpaid_in_code + at source + POA paid`.
     `balance = total_liability - total_paid` (positive due by 31 January after the year ends,
     negative refund, zero nil).
 14. **Payments on account** per D12.
@@ -254,7 +263,8 @@ Inputs are in the preferred currency (the summary already converts).
     there is taxable interest from a category named like investments (keep it simple: one static
     note when no dividend legs exist and taxable interest is non-zero); trading loss; property or
     other sources ignored; Class 2 not included when there is self-employment profit; Gift Aid
-    charge when `income_tax + cgt_tax < G - net`; England/Wales/NI rates assumed.
+    charge when `income_tax + cgt_tax < G - net`; earlier years amount larger than the PAYE recorded
+    (scope caveats live in the footnote, D14).
 
 ## Response contract (`TaxLiability`, ts-rs exported, money as decimal strings)
 

@@ -252,6 +252,94 @@ async fn computes_the_bill_from_payslips_interest_and_dividends() {
 }
 
 #[tokio::test]
+async fn earlier_years_underpaid_in_code_is_optional_and_reduces_the_paye_credited() {
+    let (app, _db) = test_router();
+    let (status, source) = call(
+        &app,
+        Method::POST,
+        "/api/income-sources",
+        Some(json!({ "profile_id": "alex", "source_type": "employment", "name": "Employer A" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{source}");
+    let (status, rec) = call(
+        &app,
+        Method::POST,
+        "/api/income-records",
+        Some(json!({
+            "source_id": source["id"],
+            "period_start": "2025-06-01",
+            "period_end": "2025-06-30",
+            "pay_date": "2025-06-27",
+            "line_items": [
+                { "line_type": "taxable_pay", "amount": "30000" },
+                { "line_type": "paye_tax", "amount": "3000" },
+            ],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rec}");
+
+    let (_, before) = liability(&app, "2025-26").await;
+    assert_dec(&before["income_tax"], "3486.00");
+    assert_dec(&before["balance"], "486.00");
+    assert_dec(&before["total_paid"], "3000");
+
+    let (status, body) = call(&app, Method::GET, "/api/tax-inputs/alex/2025-26", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_dec(&body["earlier_years_underpaid_in_code"], "0");
+
+    let (status, body) = call(
+        &app,
+        Method::PUT,
+        "/api/tax-inputs/alex/2025-26",
+        Some(json!({ "earlier_years_underpaid_in_code": "400" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_dec(&body["earlier_years_underpaid_in_code"], "400");
+
+    let (status, body) = call(
+        &app,
+        Method::PUT,
+        "/api/tax-inputs/alex/2025-26",
+        Some(json!({ "tax_deducted_at_source": "50" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_dec(&body["tax_deducted_at_source"], "50");
+    assert_dec(&body["earlier_years_underpaid_in_code"], "400");
+
+    let (_, after) = liability(&app, "2025-26").await;
+    assert_dec(&after["total_paid"], "2650");
+    assert_dec(&after["balance"], "836.00");
+    let line = after["tax_paid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["key"] == "earlier_years_underpaid_in_code")
+        .expect("the earlier years line");
+    assert_dec(&line["amount"], "-400");
+    assert!(
+        after["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["key"] == "paid:earlier_years_underpaid_in_code")
+    );
+
+    let (status, body) = call(
+        &app,
+        Method::PUT,
+        "/api/tax-inputs/alex/2025-26",
+        Some(json!({ "earlier_years_underpaid_in_code": "-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "negative_amount");
+}
+
+#[tokio::test]
 async fn the_trading_allowance_is_one_per_person_across_businesses() {
     let (app, _db) = test_router();
     for name in ["Business A", "Business B"] {

@@ -2,6 +2,7 @@ import type { LiabilityOutcome } from "@/bindings/LiabilityOutcome"
 import type { LiabilityTreatment } from "@/bindings/LiabilityTreatment"
 import type { SliceBand } from "@/bindings/SliceBand"
 import type { SliceIncomeType } from "@/bindings/SliceIncomeType"
+import { absMoney } from "@/lib/money"
 
 export const BAND_LABEL: Record<SliceBand, string> = {
   starting: "Starting rate for savings",
@@ -54,8 +55,15 @@ export function stepLabel(s: { kind: string; label: string }): string {
   return s.kind === "deduction" && !/^less\b/i.test(s.label) ? `Less: ${s.label}` : s.label
 }
 
+export const EARLIER_YEARS_KEY = "earlier_years_underpaid_in_code"
+
+/** Only the earlier-years line is printed unsigned, because its "Less: ..." label already says subtract. */
+export function paidLineAmount(line: { key: string; amount: string }): string {
+  return line.key === EARLIER_YEARS_KEY ? absMoney(line.amount) : line.amount
+}
+
 export const ROUNDING_NOTE =
   "Each band is rounded to the penny, while HMRC rounds return entries to whole pounds, so the result can differ from an HMRC calculation by pennies to a few pounds."
 
 export const SCOPE_NOTE =
-  "England, Wales and Northern Ireland rates only. Not covered: benefits in kind (P11D), property income, relief-at-source pension contributions, marriage allowance, blind person's allowance, High Income Child Benefit Charge, foreign tax credit relief and Gift Aid carry-back. PAYE from payslips may include amounts collected for other years through the tax code."
+  "England, Wales and Northern Ireland rates only. Not covered: benefits in kind (P11D), property income, relief-at-source pension contributions, marriage allowance, blind person's allowance, High Income Child Benefit Charge, foreign tax credit relief and Gift Aid carry-back. PAYE from payslips may include amounts collected for earlier years through the tax code: enter that amount under \"Underpaid tax for earlier years included in your tax code\" on the Tax page."

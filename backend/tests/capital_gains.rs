@@ -4049,6 +4049,7 @@ async fn test_cgt_tax_year_returns_computation_without_deadlocking() {
                 aea_claimed: true,
                 tax_deducted_at_source: Decimal::ZERO,
                 payments_on_account_paid: Decimal::ZERO,
+                earlier_years_underpaid_in_code: Decimal::ZERO,
                 updated_at: None,
             })
             .unwrap();
@@ -4293,6 +4294,7 @@ async fn test_cgt_brought_forward_losses_are_capped_at_the_excess_over_the_aea()
                 aea_claimed: true,
                 tax_deducted_at_source: Decimal::ZERO,
                 payments_on_account_paid: Decimal::ZERO,
+                earlier_years_underpaid_in_code: Decimal::ZERO,
                 updated_at: None,
             })
             .unwrap();
