@@ -143,6 +143,59 @@ check(
     "this is the lloyds.csv fixture shape: header and data are different lines",
 )
 
+# ── The private-name list: exact strings, invented here ────────────────────
+# The rule matches a runtime-loaded list, never names stored in this file.
+# Every name below is invented, same as everywhere else in this suite.
+
+_private = ["zelda quillon", "quillon family trust"]
+
+
+def private_firing(text: str) -> set[str]:
+    return {ident for _, _, ident in check_pii.find_violations(text, _private)}
+
+
+check(
+    "a string from the private list fires",
+    "local-name" in private_firing("Paid Zelda Quillon monthly."),
+)
+check(
+    "the match ignores case (statements print names upper-case)",
+    "local-name" in private_firing("PAYMENT TO THE QUILLON FAMILY TRUST"),
+)
+check(
+    "an invented fixture name not on the list does NOT fire",
+    "local-name" not in private_firing("Fixture person Ada Bakare pays Sam Iwebach."),
+)
+check(
+    "with no list configured a name passes (shapes only, as before)",
+    all(i != "local-name" for _, _, i in check_pii.find_violations("Zelda Quillon")),
+)
+check(
+    "the matched private string is never returned",
+    not any(
+        "quillon" in str(part).lower()
+        for v in check_pii.find_violations("zelda quillon pays 12,345", _private)
+        for part in v
+    ),
+)
+
+with tempfile.TemporaryDirectory() as tmp:
+    _list = pathlib.Path(tmp) / "names.txt"
+    _list.write_text(
+        "# invented names, one per line\nZelda Quillon\n\n  The Quillon Family  # trailing note\nx\n",
+        encoding="utf-8",
+    )
+    _loaded = check_pii.load_local_names(_list)
+check(
+    "the loader reads the list: comments and blanks skipped, sub-three-char entries dropped",
+    _loaded == ["zelda quillon", "the quillon family"],
+    repr(_loaded),
+)
+check(
+    "an absent list file loads empty rather than failing",
+    check_pii.load_local_names(pathlib.Path(tmp) / "gone.txt") == [],
+)
+
 # ── Placeholders must not fire ──────────────────────────────────────────────
 # Acceptance: the guard must not fire on synthetic data already in the repo.
 
@@ -246,6 +299,18 @@ check(
 check(
     "SKIPPED_FILES holds only the lockfile",
     check_pii.SKIPPED_FILES == {"package-lock.json"},
+)
+check(
+    "the private list path ends at scripts/pii_local.txt",
+    str(check_pii.LOCAL_NAMES_PATH).replace("\\", "/").endswith("scripts/pii_local.txt"),
+)
+check(
+    "scripts/pii_local.txt is gitignored, so the real strings can never be tracked",
+    any(
+        line.strip() == "scripts/pii_local.txt"
+        for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    ),
+    "if the ignore entry goes, the list holding real names could be committed",
 )
 check(
     "the dropped rules stay dropped",

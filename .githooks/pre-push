@@ -82,7 +82,7 @@ if [ ! -f "$CHECK" ]; then
   exit 0
 fi
 
-echo "pre-push: scanning for UK financial identifiers (see docs/pii-guard.md)"
+echo "pre-push: scanning for UK financial identifiers and local private names (see docs/pii-guard.md)"
 
 "$PYTHON" "$CHECK"
 scan_status=$?

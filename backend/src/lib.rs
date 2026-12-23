@@ -11,6 +11,7 @@ pub mod commands;
 pub mod importers;
 pub mod income;
 pub mod liability;
+pub mod logging;
 pub mod model;
 pub mod server;
 pub mod storage;

@@ -23,6 +23,7 @@ use crate::model::{
 };
 use crate::server::auth::AuthContext;
 use crate::server::error::AppError;
+use crate::server::import_trace::ImportTrace;
 use crate::server::state::AppState;
 use crate::server::validation::{
     parse_date, parse_granularity, parse_naive_datetime, split_csv_param, validate_currency,
@@ -472,8 +473,26 @@ pub async fn import_holdings(
     Query(q): Query<HoldingsImportQuery>,
     Json(payload): Json<HoldingsWritePayload>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_token_if_remote(&state, &auth)?;
-    let db = state.db();
+    let mut trace = ImportTrace::new(
+        "/api/holdings/import",
+        &payload.account_id,
+        payload.holdings.len(),
+    );
+    trace.dry_run = q.dry_run.unwrap_or(false);
+    let result = import_holdings_inner(&state, &auth, &q, payload, &mut trace);
+    trace.finish(&result);
+    result
+}
+
+fn import_holdings_inner(
+    state: &AppState,
+    auth: &AuthContext,
+    q: &HoldingsImportQuery,
+    payload: HoldingsWritePayload,
+    trace: &mut ImportTrace,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require_token_if_remote(state, auth)?;
+    let db = trace.lock(state);
 
     let account_id = payload.account_id;
     if !db.account_exists(&account_id)? {
@@ -499,7 +518,8 @@ pub async fn import_holdings(
         })));
     }
 
-    db.upsert_holdings(&account_id, &holdings)?;
+    trace.time_db(|| db.upsert_holdings(&account_id, &holdings))?;
+    trace.inserted = holdings.len() as u64;
     Ok(Json(serde_json::json!({
         "ok": true,
         "holdings_imported": holdings.len()
@@ -514,13 +534,26 @@ pub async fn post_holdings(
     Path(account_id): Path<String>,
     Json(body): Json<Vec<HoldingWrite>>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    require_token_if_remote(&state, &auth)?;
+    let mut trace = ImportTrace::new("/api/holdings/:account_id", &account_id, body.len());
+    let result = post_holdings_inner(&state, &auth, &account_id, body, &mut trace);
+    trace.finish(&result);
+    result
+}
 
-    let holdings = holdings_from_writes(body, &account_id)?;
+fn post_holdings_inner(
+    state: &AppState,
+    auth: &AuthContext,
+    account_id: &str,
+    body: Vec<HoldingWrite>,
+    trace: &mut ImportTrace,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require_token_if_remote(state, auth)?;
+
+    let holdings = holdings_from_writes(body, account_id)?;
 
     let holdings_updated = {
-        let db = state.db();
-        if db.get_account_by_id(&account_id)?.is_none() {
+        let db = trace.lock(state);
+        if db.get_account_by_id(account_id)?.is_none() {
             return Err(AppError::NotFound(format!(
                 "account {account_id} not found"
             )));
@@ -531,8 +564,9 @@ pub async fn post_holdings(
             validate_currency(&db, &holding.currency)?;
         }
 
-        db.replace_holdings(&account_id, &holdings)?
+        trace.time_db(|| db.replace_holdings(account_id, &holdings))?
     };
+    trace.inserted = u64::from(holdings_updated);
 
     Ok(Json(serde_json::json!({
         "ok": true,
