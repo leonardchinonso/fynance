@@ -23,5 +23,5 @@ export { useCurrencies } from "./use_currencies"
 export { useDocuments } from "./use_documents"
 export {
   useEarliestDataDate, useIncomeChecks, useIncomeLineTypes, useIncomeRecords, useIncomeSources,
-  useTaxSummary, useVestCandidates,
+  useTaxInputs, useTaxLiability, useTaxSummary, useVestCandidates,
 } from "./use_tax"

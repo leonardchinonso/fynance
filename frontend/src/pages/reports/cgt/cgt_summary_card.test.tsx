@@ -40,6 +40,8 @@ const taxInputs: TaxInputs = {
   brought_forward_losses: "0",
   allowable_income_remaining: "10000",
   aea_claimed: true,
+  tax_deducted_at_source: "0",
+  payments_on_account_paid: "0",
   updated_at: null,
 }
 

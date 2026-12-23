@@ -17,6 +17,7 @@ import { CheckDialog } from "./tax/check_dialog"
 import { EmploymentCard } from "./tax/employment_card"
 import { ExpenseMappingDialog } from "./tax/expense_mapping_dialog"
 import { GiftAidCard, InterestCard } from "./tax/interest_gift_aid_cards"
+import { LiabilityCard } from "./tax/liability_card"
 import { TaxPackButton } from "./tax/pdf/tax_pack_button"
 import { ReadinessChecklist } from "./tax/readiness_checklist"
 import { RecordDialog } from "./tax/record_dialog"
@@ -145,6 +146,7 @@ export function TaxPage() {
       </Link>
 
       <ReadinessChecklist data={summaryData} taxYear={taxYear} onRetry={reloadSummary} />
+      <LiabilityCard taxYear={taxYear} profileId={profileId} />
 
       {sourcesData.status === "failed" && <SectionError error={sourcesData.error} onRetry={reloadSources} />}
       {lineTypes.status === "failed" && <SectionError error={lineTypes.error} onRetry={reloadLineTypes} />}

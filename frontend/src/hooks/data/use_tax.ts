@@ -3,6 +3,8 @@ import type { IncomeCheck } from "@/bindings/IncomeCheck"
 import type { IncomeRecord } from "@/bindings/IncomeRecord"
 import type { IncomeSource } from "@/bindings/IncomeSource"
 import type { LineTypeInfo } from "@/bindings/LineTypeInfo"
+import type { TaxInputs } from "@/bindings/TaxInputs"
+import type { TaxLiability } from "@/bindings/TaxLiability"
 import type { TaxYearSummary } from "@/bindings/TaxYearSummary"
 import type { VestCandidate } from "@/bindings/VestCandidate"
 import type { RemoteData } from "@/lib/remote_data"
@@ -49,6 +51,24 @@ export function useTaxSummary(
 ): [RemoteData<TaxYearSummary>, () => void] {
   return useQuery(() => api.getTaxSummary(taxYear, profileId), {
     tag: "tax-summary", hard: [taxYear, profileId], soft: [],
+  })
+}
+
+/** One profile's self-assessment computation. Both inputs are hard, as for `useTaxSummary`. */
+export function useTaxLiability(
+  taxYear: string, profileId: string,
+): [RemoteData<TaxLiability>, () => void] {
+  return useQuery(() => api.getTaxLiability(taxYear, profileId), {
+    tag: "tax-liability", hard: [taxYear, profileId], soft: [],
+  })
+}
+
+/** The taxpayer's own figures for the year (tax withheld at source, payments on account). */
+export function useTaxInputs(
+  profileId: string, taxYear: string,
+): [RemoteData<TaxInputs>, () => void] {
+  return useQuery(() => api.getTaxInputs(profileId, taxYear), {
+    tag: "tax-inputs", hard: [profileId, taxYear], soft: [],
   })
 }
 

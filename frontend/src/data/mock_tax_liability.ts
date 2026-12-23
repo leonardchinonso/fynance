@@ -1,0 +1,68 @@
+import type { TaxLiability } from "@/bindings/TaxLiability"
+
+// Synthetic fixture for mock mode with internally consistent made-up figures.
+// It does not match the mock payslips.
+export function mockTaxLiability(taxYear: string, profileId: string): TaxLiability {
+  return {
+    tax_year: taxYear,
+    profile_id: profileId,
+    start_date: "2025-04-06",
+    end_date: "2026-04-05",
+    currency: "GBP",
+    items: [
+      { key: "employment_pay", label: "Acme Ltd: taxable pay", source: "employment", amount: "40000.00", treatment: "non_savings" },
+      { key: "interest_taxable", label: "Taxable interest", source: "interest", amount: "1200.00", treatment: "savings" },
+      { key: "interest_isa", label: "Tax-free interest (ISA)", source: "interest", amount: "300.00", treatment: "excluded", note: "Tax-free interest is not part of taxable income." },
+      { key: "employer_student_loan", label: "Acme Ltd: student loan deducted", source: "employment", amount: "900.00", treatment: "info", note: "Settled through payroll, not this return." },
+    ],
+    totals: { non_savings: "40000.00", savings: "1200.00", dividends: "0.00", total_income: "41200.00" },
+    gift_aid: { net_paid: "0.00", gross: "0.00", band_extension: "0.00" },
+    adjusted_net_income: "41200.00",
+    personal_allowance: {
+      standard: "12570.00", reduction: "0.00", available: "12570.00",
+      against_non_savings: "12570.00", against_savings: "0.00", against_dividends: "0.00",
+    },
+    taxable: { non_savings: "27430.00", savings: "1200.00", dividends: "0.00", total: "28630.00" },
+    limits: { basic_rate_limit: "37700.00", higher_rate_limit: "125140.00" },
+    slices: [
+      { income_type: "non_savings", band: "basic", amount: "27430.00", rate: "0.20", tax: "5486.00" },
+      { income_type: "savings", band: "personal_savings", amount: "1000.00", rate: "0.00", tax: "0.00" },
+      { income_type: "savings", band: "basic", amount: "200.00", rate: "0.20", tax: "40.00" },
+    ],
+    income_tax: "5526.00",
+    class4: null,
+    cgt: { status: "none", derived_headroom: "9070.00", stored_headroom: "0.00", tax: "0.00" },
+    total_liability: "5526.00",
+    tax_paid: [{ key: "paye", label: "Tax deducted through PAYE", amount: "5400.00" }],
+    total_paid: "5400.00",
+    balance: "126.00",
+    outcome: "due",
+    balance_due_by: "2027-01-31",
+    payments_on_account: {
+      required: false, relevant_amount: "126.00", each: "0.00", due_dates: [],
+      reason: "The bill is below the payments on account threshold.",
+    },
+    student_loan: {
+      deducted_by_employer: "900.00", postgraduate_deducted_by_employer: "0.00",
+      note: "Employer deductions are shown for information and are not part of the balance.",
+    },
+    parameters: [
+      { key: "personal_allowance", label: "Personal allowance", amount: "12570.00" },
+      { key: "basic_rate_limit", label: "Basic rate band", amount: "37700.00" },
+      { key: "basic_rate", label: "Basic rate", rate: "0.20" },
+      { key: "personal_savings_allowance", label: "Personal savings allowance", amount: "1000.00" },
+    ],
+    steps: [
+      { key: "employment", label: "Employment income", amount: "40000.00", kind: "income" },
+      { key: "interest", label: "Taxable interest", amount: "1200.00", kind: "income" },
+      { key: "total_income", label: "Total income", amount: "41200.00", kind: "subtotal" },
+      { key: "personal_allowance", label: "Less personal allowance", amount: "-12570.00", kind: "deduction" },
+      { key: "taxable", label: "Taxable income", amount: "28630.00", kind: "subtotal" },
+      { key: "income_tax", label: "Income tax", amount: "5526.00", kind: "tax" },
+      { key: "total_liability", label: "Total liability", amount: "5526.00", kind: "total" },
+      { key: "paid", label: "Less tax already paid", amount: "-5400.00", kind: "deduction" },
+      { key: "balance", label: "Balance due", amount: "126.00", kind: "total" },
+    ],
+    warnings: ["Capital gains tax is not included because no disposals were found."],
+  }
+}

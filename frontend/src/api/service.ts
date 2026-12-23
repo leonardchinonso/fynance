@@ -43,6 +43,7 @@ import type { PatchInvestmentEventBody } from "@/bindings/PatchInvestmentEventBo
 import type { S104PoolState } from "@/bindings/S104PoolState"
 import type { CapitalGainsResponse } from "@/bindings/CapitalGainsResponse"
 import type { TaxInputs } from "@/bindings/TaxInputs"
+import type { TaxLiability } from "@/bindings/TaxLiability"
 import type { DerivedBroughtForwardLosses } from "@/bindings/DerivedBroughtForwardLosses"
 import type { PutTaxInputsPayload } from "@/bindings/PutTaxInputsPayload"
 import type { ExchangeRate } from "@/bindings/ExchangeRate"
@@ -356,6 +357,8 @@ export interface ApiService {
   listVestCandidates(recordId: string): Promise<VestCandidate[]>
   /** One profile's summary for a tax year. Maps to `GET /api/tax/summary/:tax_year?profile_id=`. */
   getTaxSummary(taxYear: string, profileId: string): Promise<TaxYearSummary>
+  /** The self-assessment computation. Maps to `GET /api/tax/liability/:tax_year?profile_id=`. */
+  getTaxLiability(taxYear: string, profileId: string): Promise<TaxLiability>
 
   // ── Investments ───────────────────────────────────────────────────
   /** List investment events. Maps to `GET /api/investments`. */

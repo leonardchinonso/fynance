@@ -52,6 +52,8 @@ import type { CgtRealizedEvent } from "@/bindings/CgtRealizedEvent"
 import type { TaxComputation } from "@/bindings/TaxComputation"
 import type { TaxBandResult } from "@/bindings/TaxBandResult"
 import type { TaxInputs } from "@/bindings/TaxInputs"
+import type { TaxLiability } from "@/bindings/TaxLiability"
+import { mockTaxLiability } from "@/data/mock_tax_liability"
 import type { DerivedBroughtForwardLosses } from "@/bindings/DerivedBroughtForwardLosses"
 import type { PutTaxInputsPayload } from "@/bindings/PutTaxInputsPayload"
 import type { S104PoolState } from "@/bindings/S104PoolState"
@@ -1471,6 +1473,8 @@ export class MockApiService implements ApiService {
         brought_forward_losses: "0",
         allowable_income_remaining: "0",
         aea_claimed: true,
+        tax_deducted_at_source: "0",
+        payments_on_account_paid: "0",
         updated_at: null,
       }
     )
@@ -1492,6 +1496,8 @@ export class MockApiService implements ApiService {
       allowable_income_remaining:
         body.allowable_income_remaining ?? current.allowable_income_remaining,
       aea_claimed: body.aea_claimed ?? current.aea_claimed,
+      tax_deducted_at_source: body.tax_deducted_at_source ?? current.tax_deducted_at_source,
+      payments_on_account_paid: body.payments_on_account_paid ?? current.payments_on_account_paid,
       updated_at: new Date().toISOString(),
     }
     this.taxInputs.set(`${profileId}/${taxYear}`, next)
@@ -1585,6 +1591,11 @@ export class MockApiService implements ApiService {
   async getTaxSummary(taxYear: string, profileId: string): Promise<TaxYearSummary> {
     await delay(DELAY_MS)
     return this.income.summary(taxYear, profileId, this.investments)
+  }
+
+  async getTaxLiability(taxYear: string, profileId: string): Promise<TaxLiability> {
+    await delay(DELAY_MS)
+    return mockTaxLiability(taxYear, profileId)
   }
 
   // ── Investments ───────────────────────────────────────────────────
@@ -2057,6 +2068,8 @@ function mockTax(
       brought_forward_losses: "0",
       allowable_income_remaining: "0",
       aea_claimed: true,
+      tax_deducted_at_source: "0",
+      payments_on_account_paid: "0",
       updated_at: null,
     },
   }
