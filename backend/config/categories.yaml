@@ -3,7 +3,8 @@
 # an optional `description` (guidance for the LLM categorisation agents).
 # category_type is one of: spending | income_taxable | income_non_taxable |
 # interest_taxable | interest_non_taxable | internal_transfer |
-# donation_taxable | donation_non_taxable. Parents are always grouping-only and
+# donation_taxable | donation_non_taxable | dividend_taxable |
+# dividend_non_taxable. Parents are always grouping-only and
 # implicitly `spending`. This file is the source of truth at MVP and is also
 # used to backfill category_type on pre-existing categories by name.
 
@@ -12,7 +13,8 @@ categories:
     children:
       - { name: Salary, category_type: income_taxable, description: "Employment income (PAYE / wages / bonuses)." }
       - { name: Freelance, category_type: income_taxable, description: "Self-employed or contract income." }
-      - { name: Investments, category_type: interest_taxable, description: "Taxable dividends, distributions and interest from investments." }
+      - { name: Investments, category_type: interest_taxable, description: "Taxable distributions and interest from investments." }
+      - { name: Dividends, category_type: dividend_taxable, description: "Taxable dividends from shares and funds held outside an ISA or pension." }
       - { name: Tax-Free Interest, category_type: interest_non_taxable, description: "Tax-free interest such as ISA interest or Premium Bond prizes." }
       - { name: Other Income, category_type: income_non_taxable, description: "Non-taxable income: refunds, reimbursements, cash gifts received." }
   - parent: Housing

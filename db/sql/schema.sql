@@ -320,8 +320,7 @@ CREATE INDEX IF NOT EXISTS idx_exchange_rates_date ON exchange_rates(date);
 -- user edit is never overwritten by a later startup), and overridable through
 -- PUT /api/tax-config.
 --
--- Two `kind`s share the table because both are per-tax-year statutory scalars
--- read by the same computation:
+-- Three `kind`s share the table because all are per-tax-year statutory scalars:
 --   'aea'  — the Annual Exempt Amount. Exactly one row per tax year.
 --            `rate` is NULL; `amount` is the allowance in the base currency.
 --   'rate' — a capital gains rate band on SHARES, in force over a date range
@@ -334,14 +333,20 @@ CREATE INDEX IF NOT EXISTS idx_exchange_rates_date ON exchange_rates(date);
 -- case in the engine. `valid_from`/`valid_to` are inclusive YYYY-MM-DD bounds
 -- and must tile the tax year without gaps or overlaps.
 --
--- `rate_kind` distinguishes the basic-rate band from the higher/additional
+--   'income' — an income tax or National Insurance parameter used by the tax
+--            liability computation (plan 32). `rate_kind` carries the
+--            parameter key (e.g. 'personal_allowance'); `valid_from`/`valid_to`
+--            span the whole tax year; `amount` or `rate` is set according to
+--            the key. The key catalogue lives in `backend/src/liability/params.rs`.
+--
+-- For kind='rate', `rate_kind` distinguishes the basic-rate band from the higher/additional
 -- band for the same period, since which one applies depends on how much of
 -- the taxpayer's basic-rate income band is unused (`tax_inputs
 -- .allowable_income_remaining`), which is user data and so lives elsewhere.
 CREATE TABLE IF NOT EXISTS tax_config (
     tax_year    TEXT NOT NULL,               -- 'YYYY-YY', e.g. '2024-25'
-    kind        TEXT NOT NULL,               -- 'aea' | 'rate'
-    rate_kind   TEXT NOT NULL DEFAULT '',    -- 'basic' | 'higher' for kind='rate'; '' for 'aea'
+    kind        TEXT NOT NULL,               -- 'aea' | 'rate' | 'income'
+    rate_kind   TEXT NOT NULL DEFAULT '',    -- 'basic' | 'higher' for kind='rate'; parameter key for kind='income'; '' for 'aea'
     valid_from  TEXT NOT NULL,               -- inclusive YYYY-MM-DD
     valid_to    TEXT NOT NULL,               -- inclusive YYYY-MM-DD
     amount      TEXT,                        -- Decimal string; set for kind='aea'
@@ -379,6 +384,8 @@ CREATE TABLE IF NOT EXISTS tax_inputs (
     brought_forward_losses     TEXT NOT NULL DEFAULT '0', -- Decimal string, >= 0
     allowable_income_remaining TEXT NOT NULL DEFAULT '0', -- Decimal string, >= 0
     aea_claimed                INTEGER NOT NULL DEFAULT 1,-- 1 = claim the AEA, 0 = do not
+    tax_deducted_at_source     TEXT NOT NULL DEFAULT '0', -- Decimal string, >= 0; tax withheld on interest or other income
+    payments_on_account_paid   TEXT NOT NULL DEFAULT '0', -- Decimal string, >= 0; payments on account already made
     updated_at                 TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (profile_id, tax_year)
 );
@@ -412,6 +419,119 @@ INSERT OR IGNORE INTO tax_config (tax_year, kind, rate_kind, valid_from, valid_t
 
     ('2026-27', 'rate', 'basic',  '2026-04-06', '2027-04-05', NULL, '0.18'),
     ('2026-27', 'rate', 'higher', '2026-04-06', '2027-04-05', NULL, '0.24');
+
+-- Income tax and National Insurance parameters (plan 32), England, Wales and
+-- Northern Ireland rates. Sources: GOV.UK "Income Tax rates and allowances:
+-- current and past", "Rates and allowances: National Insurance contributions",
+-- Budget "Annex A: rates and allowances" (2026-27 dividend rates and PSA), and
+-- the payments-on-account rules ("Understand your Self Assessment tax bill").
+-- 2027-28 is not seeded: its savings rates change and are added when the year
+-- starts.
+INSERT OR IGNORE INTO tax_config (tax_year, kind, rate_kind, valid_from, valid_to, amount, rate) VALUES
+    ('2023-24', 'income', 'personal_allowance', '2023-04-06', '2024-04-05', '12570', NULL),
+    ('2023-24', 'income', 'pa_taper_threshold', '2023-04-06', '2024-04-05', '100000', NULL),
+    ('2023-24', 'income', 'pa_taper_rate', '2023-04-06', '2024-04-05', NULL, '0.5'),
+    ('2023-24', 'income', 'basic_rate_limit', '2023-04-06', '2024-04-05', '37700', NULL),
+    ('2023-24', 'income', 'higher_rate_limit', '2023-04-06', '2024-04-05', '125140', NULL),
+    ('2023-24', 'income', 'basic_rate', '2023-04-06', '2024-04-05', NULL, '0.20'),
+    ('2023-24', 'income', 'higher_rate', '2023-04-06', '2024-04-05', NULL, '0.40'),
+    ('2023-24', 'income', 'additional_rate', '2023-04-06', '2024-04-05', NULL, '0.45'),
+    ('2023-24', 'income', 'savings_starting_rate_limit', '2023-04-06', '2024-04-05', '5000', NULL),
+    ('2023-24', 'income', 'savings_starting_rate', '2023-04-06', '2024-04-05', NULL, '0'),
+    ('2023-24', 'income', 'savings_basic_rate', '2023-04-06', '2024-04-05', NULL, '0.20'),
+    ('2023-24', 'income', 'savings_higher_rate', '2023-04-06', '2024-04-05', NULL, '0.40'),
+    ('2023-24', 'income', 'savings_additional_rate', '2023-04-06', '2024-04-05', NULL, '0.45'),
+    ('2023-24', 'income', 'psa_basic', '2023-04-06', '2024-04-05', '1000', NULL),
+    ('2023-24', 'income', 'psa_higher', '2023-04-06', '2024-04-05', '500', NULL),
+    ('2023-24', 'income', 'psa_additional', '2023-04-06', '2024-04-05', '0', NULL),
+    ('2023-24', 'income', 'dividend_allowance', '2023-04-06', '2024-04-05', '1000', NULL),
+    ('2023-24', 'income', 'dividend_ordinary_rate', '2023-04-06', '2024-04-05', NULL, '0.0875'),
+    ('2023-24', 'income', 'dividend_upper_rate', '2023-04-06', '2024-04-05', NULL, '0.3375'),
+    ('2023-24', 'income', 'dividend_additional_rate', '2023-04-06', '2024-04-05', NULL, '0.3935'),
+    ('2023-24', 'income', 'class4_lower_profits_limit', '2023-04-06', '2024-04-05', '12570', NULL),
+    ('2023-24', 'income', 'class4_upper_profits_limit', '2023-04-06', '2024-04-05', '50270', NULL),
+    ('2023-24', 'income', 'class4_main_rate', '2023-04-06', '2024-04-05', NULL, '0.09'),
+    ('2023-24', 'income', 'class4_additional_rate', '2023-04-06', '2024-04-05', NULL, '0.02'),
+    ('2023-24', 'income', 'poa_threshold', '2023-04-06', '2024-04-05', '1000', NULL),
+    ('2023-24', 'income', 'poa_deducted_at_source_fraction', '2023-04-06', '2024-04-05', NULL, '0.80'),
+    ('2024-25', 'income', 'personal_allowance', '2024-04-06', '2025-04-05', '12570', NULL),
+    ('2024-25', 'income', 'pa_taper_threshold', '2024-04-06', '2025-04-05', '100000', NULL),
+    ('2024-25', 'income', 'pa_taper_rate', '2024-04-06', '2025-04-05', NULL, '0.5'),
+    ('2024-25', 'income', 'basic_rate_limit', '2024-04-06', '2025-04-05', '37700', NULL),
+    ('2024-25', 'income', 'higher_rate_limit', '2024-04-06', '2025-04-05', '125140', NULL),
+    ('2024-25', 'income', 'basic_rate', '2024-04-06', '2025-04-05', NULL, '0.20'),
+    ('2024-25', 'income', 'higher_rate', '2024-04-06', '2025-04-05', NULL, '0.40'),
+    ('2024-25', 'income', 'additional_rate', '2024-04-06', '2025-04-05', NULL, '0.45'),
+    ('2024-25', 'income', 'savings_starting_rate_limit', '2024-04-06', '2025-04-05', '5000', NULL),
+    ('2024-25', 'income', 'savings_starting_rate', '2024-04-06', '2025-04-05', NULL, '0'),
+    ('2024-25', 'income', 'savings_basic_rate', '2024-04-06', '2025-04-05', NULL, '0.20'),
+    ('2024-25', 'income', 'savings_higher_rate', '2024-04-06', '2025-04-05', NULL, '0.40'),
+    ('2024-25', 'income', 'savings_additional_rate', '2024-04-06', '2025-04-05', NULL, '0.45'),
+    ('2024-25', 'income', 'psa_basic', '2024-04-06', '2025-04-05', '1000', NULL),
+    ('2024-25', 'income', 'psa_higher', '2024-04-06', '2025-04-05', '500', NULL),
+    ('2024-25', 'income', 'psa_additional', '2024-04-06', '2025-04-05', '0', NULL),
+    ('2024-25', 'income', 'dividend_allowance', '2024-04-06', '2025-04-05', '500', NULL),
+    ('2024-25', 'income', 'dividend_ordinary_rate', '2024-04-06', '2025-04-05', NULL, '0.0875'),
+    ('2024-25', 'income', 'dividend_upper_rate', '2024-04-06', '2025-04-05', NULL, '0.3375'),
+    ('2024-25', 'income', 'dividend_additional_rate', '2024-04-06', '2025-04-05', NULL, '0.3935'),
+    ('2024-25', 'income', 'class4_lower_profits_limit', '2024-04-06', '2025-04-05', '12570', NULL),
+    ('2024-25', 'income', 'class4_upper_profits_limit', '2024-04-06', '2025-04-05', '50270', NULL),
+    ('2024-25', 'income', 'class4_main_rate', '2024-04-06', '2025-04-05', NULL, '0.06'),
+    ('2024-25', 'income', 'class4_additional_rate', '2024-04-06', '2025-04-05', NULL, '0.02'),
+    ('2024-25', 'income', 'poa_threshold', '2024-04-06', '2025-04-05', '1000', NULL),
+    ('2024-25', 'income', 'poa_deducted_at_source_fraction', '2024-04-06', '2025-04-05', NULL, '0.80'),
+    ('2025-26', 'income', 'personal_allowance', '2025-04-06', '2026-04-05', '12570', NULL),
+    ('2025-26', 'income', 'pa_taper_threshold', '2025-04-06', '2026-04-05', '100000', NULL),
+    ('2025-26', 'income', 'pa_taper_rate', '2025-04-06', '2026-04-05', NULL, '0.5'),
+    ('2025-26', 'income', 'basic_rate_limit', '2025-04-06', '2026-04-05', '37700', NULL),
+    ('2025-26', 'income', 'higher_rate_limit', '2025-04-06', '2026-04-05', '125140', NULL),
+    ('2025-26', 'income', 'basic_rate', '2025-04-06', '2026-04-05', NULL, '0.20'),
+    ('2025-26', 'income', 'higher_rate', '2025-04-06', '2026-04-05', NULL, '0.40'),
+    ('2025-26', 'income', 'additional_rate', '2025-04-06', '2026-04-05', NULL, '0.45'),
+    ('2025-26', 'income', 'savings_starting_rate_limit', '2025-04-06', '2026-04-05', '5000', NULL),
+    ('2025-26', 'income', 'savings_starting_rate', '2025-04-06', '2026-04-05', NULL, '0'),
+    ('2025-26', 'income', 'savings_basic_rate', '2025-04-06', '2026-04-05', NULL, '0.20'),
+    ('2025-26', 'income', 'savings_higher_rate', '2025-04-06', '2026-04-05', NULL, '0.40'),
+    ('2025-26', 'income', 'savings_additional_rate', '2025-04-06', '2026-04-05', NULL, '0.45'),
+    ('2025-26', 'income', 'psa_basic', '2025-04-06', '2026-04-05', '1000', NULL),
+    ('2025-26', 'income', 'psa_higher', '2025-04-06', '2026-04-05', '500', NULL),
+    ('2025-26', 'income', 'psa_additional', '2025-04-06', '2026-04-05', '0', NULL),
+    ('2025-26', 'income', 'dividend_allowance', '2025-04-06', '2026-04-05', '500', NULL),
+    ('2025-26', 'income', 'dividend_ordinary_rate', '2025-04-06', '2026-04-05', NULL, '0.0875'),
+    ('2025-26', 'income', 'dividend_upper_rate', '2025-04-06', '2026-04-05', NULL, '0.3375'),
+    ('2025-26', 'income', 'dividend_additional_rate', '2025-04-06', '2026-04-05', NULL, '0.3935'),
+    ('2025-26', 'income', 'class4_lower_profits_limit', '2025-04-06', '2026-04-05', '12570', NULL),
+    ('2025-26', 'income', 'class4_upper_profits_limit', '2025-04-06', '2026-04-05', '50270', NULL),
+    ('2025-26', 'income', 'class4_main_rate', '2025-04-06', '2026-04-05', NULL, '0.06'),
+    ('2025-26', 'income', 'class4_additional_rate', '2025-04-06', '2026-04-05', NULL, '0.02'),
+    ('2025-26', 'income', 'poa_threshold', '2025-04-06', '2026-04-05', '1000', NULL),
+    ('2025-26', 'income', 'poa_deducted_at_source_fraction', '2025-04-06', '2026-04-05', NULL, '0.80'),
+    ('2026-27', 'income', 'personal_allowance', '2026-04-06', '2027-04-05', '12570', NULL),
+    ('2026-27', 'income', 'pa_taper_threshold', '2026-04-06', '2027-04-05', '100000', NULL),
+    ('2026-27', 'income', 'pa_taper_rate', '2026-04-06', '2027-04-05', NULL, '0.5'),
+    ('2026-27', 'income', 'basic_rate_limit', '2026-04-06', '2027-04-05', '37700', NULL),
+    ('2026-27', 'income', 'higher_rate_limit', '2026-04-06', '2027-04-05', '125140', NULL),
+    ('2026-27', 'income', 'basic_rate', '2026-04-06', '2027-04-05', NULL, '0.20'),
+    ('2026-27', 'income', 'higher_rate', '2026-04-06', '2027-04-05', NULL, '0.40'),
+    ('2026-27', 'income', 'additional_rate', '2026-04-06', '2027-04-05', NULL, '0.45'),
+    ('2026-27', 'income', 'savings_starting_rate_limit', '2026-04-06', '2027-04-05', '5000', NULL),
+    ('2026-27', 'income', 'savings_starting_rate', '2026-04-06', '2027-04-05', NULL, '0'),
+    ('2026-27', 'income', 'savings_basic_rate', '2026-04-06', '2027-04-05', NULL, '0.20'),
+    ('2026-27', 'income', 'savings_higher_rate', '2026-04-06', '2027-04-05', NULL, '0.40'),
+    ('2026-27', 'income', 'savings_additional_rate', '2026-04-06', '2027-04-05', NULL, '0.45'),
+    ('2026-27', 'income', 'psa_basic', '2026-04-06', '2027-04-05', '1000', NULL),
+    ('2026-27', 'income', 'psa_higher', '2026-04-06', '2027-04-05', '500', NULL),
+    ('2026-27', 'income', 'psa_additional', '2026-04-06', '2027-04-05', '0', NULL),
+    ('2026-27', 'income', 'dividend_allowance', '2026-04-06', '2027-04-05', '500', NULL),
+    ('2026-27', 'income', 'dividend_ordinary_rate', '2026-04-06', '2027-04-05', NULL, '0.1075'),
+    ('2026-27', 'income', 'dividend_upper_rate', '2026-04-06', '2027-04-05', NULL, '0.3575'),
+    ('2026-27', 'income', 'dividend_additional_rate', '2026-04-06', '2027-04-05', NULL, '0.3935'),
+    ('2026-27', 'income', 'class4_lower_profits_limit', '2026-04-06', '2027-04-05', '12570', NULL),
+    ('2026-27', 'income', 'class4_upper_profits_limit', '2026-04-06', '2027-04-05', '50270', NULL),
+    ('2026-27', 'income', 'class4_main_rate', '2026-04-06', '2027-04-05', NULL, '0.06'),
+    ('2026-27', 'income', 'class4_additional_rate', '2026-04-06', '2027-04-05', NULL, '0.02'),
+    ('2026-27', 'income', 'poa_threshold', '2026-04-06', '2027-04-05', '1000', NULL),
+    ('2026-27', 'income', 'poa_deducted_at_source_fraction', '2026-04-06', '2027-04-05', NULL, '0.80');
 
 -- ── income model (plan 30) ───────────────────────────────────────────────────
 -- Per-profile income: sources (an employer or a business), one record per
