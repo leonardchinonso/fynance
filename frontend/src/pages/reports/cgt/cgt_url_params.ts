@@ -1,7 +1,6 @@
 import { format, isValid, parse } from "date-fns"
 import type { CgtPeriod } from "@/api/service"
 import { previousUkTaxYearForDate, ukTaxYearToDates } from "@/api/cgt_filter_params"
-import type { CgtBandSelection } from "./band_headroom"
 
 export const CUSTOM_RANGE = "custom-range"
 export const AS_AT = "as-at"
@@ -60,11 +59,6 @@ export function cgtPeriodParams(
     case "as-at":
       return { period: AS_AT, start: null, end: period.asAt }
   }
-}
-
-/** `band` is `null` when absent: an untouched selector must stay distinguishable from an explicit "higher". */
-export function parseCgtBand(raw: string): CgtBandSelection | null {
-  return raw === "basic" || raw === "higher" ? raw : null
 }
 
 /** The period dropdown value for a period: a tax-year slug, `custom-range` or `as-at`. */

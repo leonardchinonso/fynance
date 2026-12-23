@@ -3,7 +3,6 @@ import type { CgtPeriod } from "@/api/service"
 import {
   cgtPeriodParams,
   defaultCgtPeriod,
-  parseCgtBand,
   parseCgtPeriod,
   periodForPreset,
   presetOfPeriod,
@@ -102,18 +101,6 @@ describe("cgtPeriodParams", () => {
       if (v) sp.set(k, v)
     }
     expect(parseCgtPeriod((key) => sp.get(key) ?? "", TODAY)).toEqual(period)
-  })
-})
-
-describe("parseCgtBand", () => {
-  it("keeps an untouched selector as null, distinct from an explicit higher", () => {
-    expect(parseCgtBand("")).toBeNull()
-    expect(parseCgtBand("higher")).toBe("higher")
-    expect(parseCgtBand("basic")).toBe("basic")
-  })
-
-  it("ignores unknown values", () => {
-    expect(parseCgtBand("middle")).toBeNull()
   })
 })
 

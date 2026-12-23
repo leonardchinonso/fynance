@@ -13,7 +13,6 @@ import {
   AS_AT,
   CUSTOM_RANGE,
   cgtPeriodParams,
-  parseCgtBand,
   parseCgtPeriod,
   periodForPreset,
   presetOfPeriod,
@@ -38,18 +37,17 @@ export function CgtFilterBar({ profiles, loading, onGenerate }: CgtFilterBarProp
   const { get, set } = useUrlState()
   const { profileId: urlProfileId, setProfileId: setUrlProfileId } = useUrlFilters()
 
-  // Period, band and profile live in the URL (`period`, `start`, `end`, `band`, `profile`).
-  // The band selector is converted into `allowable_income_remaining` on the
-  // request rather than being a display flag: the server computes the tax, so
-  // this changes what is asked for, not how the answer is drawn.
+  // Period and profile live in the URL (`period`, `start`, `end`, `profile`).
+  // `band` stays in component state: it is a write-through input, converted into
+  // `allowable_income_remaining` on the request, so its persisted form is the
+  // stored tax input and a link or a Back must not be able to set it.
   //
-  // `null` means the `band` param is absent: the user has not picked one. The
-  // control still *shows* the higher-rate position, because one of the two has
-  // to be drawn, but showing a default is not the user asking for it, so an
-  // untouched selector sends nothing and the stored figure survives. That is
-  // why an explicit `band=higher` is written to the URL rather than omitted.
+  // `null` means the user has not touched it on this visit. The control still
+  // *shows* the higher-rate position, because one of the two has to be drawn,
+  // but showing a default is not the user asking for it, so an untouched
+  // selector sends nothing and the stored figure survives.
+  const [band, setBand] = useState<CgtBandSelection | null>(null)
   const period = parseCgtPeriod(get)
-  const band = parseCgtBand(get("band"))
   const preset = presetOfPeriod(period)
   const profileId =
     urlProfileId && profiles.some((p) => p.id === urlProfileId)
@@ -120,7 +118,7 @@ export function CgtFilterBar({ profiles, loading, onGenerate }: CgtFilterBarProp
         The trigger is also labelled: it is a plain `span`, not a native select
         with an implicit name, and it materially changes a figure someone files.
       */}
-      <Select value={band ?? "higher"} onValueChange={(v) => v && set({ band: v }, { push: true })}>
+      <Select value={band ?? "higher"} onValueChange={(v) => v && setBand(v as CgtBandSelection)}>
         <SelectTrigger className="w-[190px]" aria-label="Income tax band for this report">
           <span className="truncate">
             {(band ?? "higher") === "higher" ? "Higher/additional rate" : "Basic rate"}
