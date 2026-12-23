@@ -17,6 +17,7 @@ use std::path::Path;
 use super::document_parser::SnapshotPeriod;
 use super::holdings_parser::ParsedHoldings;
 use super::investments_parser::ParsedInvestmentRow;
+use super::parse_guards::{self, GuardContext};
 use super::provider::{LlmProvider, ProviderCallResult};
 use super::unified::UnifiedStatementRow;
 use crate::importers::document_parser::ParseHints;
@@ -47,6 +48,11 @@ pub struct UnifiedContext {
     /// Lets the model recognise transfers to/from the holder's own other
     /// accounts as self-transfers rather than money to other people.
     pub account_holder_names: Vec<String>,
+    /// Display name(s) of the other members of the household, so the model
+    /// treats money moving to or from them as a transfer too.
+    pub other_member_names: Vec<String>,
+    /// Inputs to the checks run on the model's output (see `parse_guards`).
+    pub guards: GuardContext,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -270,9 +276,15 @@ fn build_unified_prompt(hints: &ParseHints, ctx: &UnifiedContext) -> String {
         } else {
             ctx.account_holder_names.join(", ")
         };
+        let others = if ctx.other_member_names.is_empty() {
+            "(not provided)".to_string()
+        } else {
+            ctx.other_member_names.join(", ")
+        };
         let section = TRANSACTIONS_SECTION
             .replace("{{CATEGORIES_JSON}}", &categories_json)
-            .replace("{{ACCOUNT_HOLDER_NAMES}}", &holders);
+            .replace("{{ACCOUNT_HOLDER_NAMES}}", &holders)
+            .replace("{{OTHER_HOUSEHOLD_NAMES}}", &others);
         out.push_str(&section);
         out.push_str("\n\n");
     }
@@ -431,6 +443,7 @@ fn post_validate(
             "cleared category ids on {cleared} transaction rows (not in the known category list)"
         ));
     }
+    notes.extend(parse_guards::apply_transaction_guards(&mut transactions, &ctx.guards).notes());
 
     let holding_rows = deserialize_rows(
         raw_holdings,
@@ -445,7 +458,7 @@ fn post_validate(
     let (holdings, holding_notes) =
         super::document_parser::convert_parsed_holdings_lenient(&parsed_holdings);
     notes.extend(holding_notes);
-    let holdings = holdings
+    let mut holdings: Vec<Holding> = holdings
         .into_iter()
         .map(|mut h| {
             h.account_id = account_id.to_string();
@@ -453,12 +466,19 @@ fn post_validate(
         })
         .collect();
 
-    let investments = deserialize_rows(
+    let mut investments: Vec<ParsedInvestmentRow> = deserialize_rows(
         raw_investments,
         &["quantity", "price_per_share", "total_value", "fee"],
         "investment",
         &mut notes,
     );
+    parse_guards::tidy_investment_rows(&mut investments);
+    canonicalise_event_dates(&mut investments);
+    notes.extend(parse_guards::fix_pence_prices(
+        &mut holdings,
+        &mut investments,
+        &ctx.last_open_holdings,
+    ));
 
     Ok(UnifiedExtraction {
         transactions,
@@ -551,6 +571,16 @@ fn convert_transaction_row(value: Value) -> std::result::Result<UnifiedStatement
         category_confidence: raw.category_confidence,
         source_file: raw.source_file,
     })
+}
+
+/// Rewrite each event date to `YYYY-MM-DDTHH:MM:SS`. A date this cannot read
+/// is left as it is, so the preview marks the row as an error.
+fn canonicalise_event_dates(rows: &mut [ParsedInvestmentRow]) {
+    for row in rows {
+        if let Ok(dt) = parse_date_lenient(&row.date) {
+            row.date = dt.format("%Y-%m-%dT%H:%M:%S").to_string();
+        }
+    }
 }
 
 fn drop_note(section: &str, reasons: &[String]) -> String {
@@ -703,13 +733,14 @@ fn normalise_number_text(s: &str) -> Option<String> {
 
 /// Dates bank documents print: ISO date, `T` or space datetimes, optional
 /// fractional seconds, optional `Z` or RFC 3339 offset (wall-clock time is
-/// kept). Slashed forms are ambiguous, so they are rejected.
+/// kept). A fourth time group (`17:59:23:00`) is read as sub-second and
+/// dropped. Slashed forms are ambiguous, so they are rejected.
 fn parse_date_lenient(s: &str) -> Result<NaiveDateTime> {
     let s = s.trim();
     if s.is_empty() {
         return Err(anyhow::anyhow!("empty date"));
     }
-    let body = strip_tz_suffix(s);
+    let body = strip_extra_time_group(strip_tz_suffix(s));
     if let Ok(dt) = NaiveDateTime::parse_from_str(body, "%Y-%m-%dT%H:%M:%S%.f") {
         return Ok(dt);
     }
@@ -720,6 +751,16 @@ fn parse_date_lenient(s: &str) -> Result<NaiveDateTime> {
         return Ok(d.and_hms_opt(0, 0, 0).unwrap());
     }
     Err(anyhow::anyhow!("unrecognized date format '{s}'"))
+}
+
+/// `2026-12-10T17:59:23:00` -> `2026-12-10T17:59:23`.
+fn strip_extra_time_group(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let has_extra_group = bytes.len() == 22
+        && (bytes[10] == b'T' || bytes[10] == b' ')
+        && bytes[19] == b':'
+        && bytes[20..].iter().all(u8::is_ascii_digit);
+    if has_extra_group { &s[..19] } else { s }
 }
 
 fn strip_tz_suffix(s: &str) -> &str {
@@ -1345,5 +1386,159 @@ mod tests {
         );
         unsafe { std::env::remove_var("FYNANCE_PARSE_DUMP_DIR") };
         assert!(result.is_ok());
+    }
+
+    fn event_json(event_type: &str, symbol: &str, date: &str, price: &str, fee: &str) -> Value {
+        json!({
+            "event_type": event_type,
+            "symbol": symbol,
+            "date": date,
+            "quantity": "9",
+            "price_per_share": price,
+            "total_value": null,
+            "fee": fee,
+            "currency": "USD",
+            "fee_currency": null,
+            "notes": null,
+            "row_confidence": 0.95,
+            "source_file": null
+        })
+    }
+
+    #[test]
+    fn extra_time_group_is_dropped_so_the_event_date_is_valid() {
+        assert_eq!(
+            parse_date_lenient("2026-12-10T17:59:23:00")
+                .unwrap()
+                .to_string(),
+            "2026-12-10 17:59:23"
+        );
+        assert!(parse_date_lenient("2026-12-10T17:59:23").is_ok());
+        assert!(parse_date_lenient("2026-12-10T17:59:23:").is_err());
+        assert!(parse_date_lenient("2026-12-10T17:59:23:0x").is_err());
+    }
+
+    #[test]
+    fn post_validate_writes_investment_dates_and_numbers_in_canonical_form() {
+        let raw = UnifiedRaw {
+            investments: vec![
+                event_json("buy", "NVDA", "2026-12-10T17:59:23:00", "126.5200", "0.02"),
+                event_json("buy", "AMD", "2026-12-10", "100", "0"),
+                event_json("buy", "INTC", "10 Dec 2026", "20", "0"),
+            ],
+            ..Default::default()
+        };
+        let hints = make_hints(false, false, true);
+        let extraction =
+            post_validate(raw, &hints, "acct_test", &UnifiedContext::default()).unwrap();
+        let rows = &extraction.investments;
+        assert_eq!(rows[0].date, "2026-12-10T17:59:23");
+        assert_eq!(rows[0].price_per_share, "126.52");
+        assert_eq!(rows[1].date, "2026-12-10T00:00:00");
+        assert_eq!(
+            rows[2].date, "10 Dec 2026",
+            "an unreadable date is left for the preview to reject"
+        );
+    }
+
+    fn guard_ctx() -> UnifiedContext {
+        UnifiedContext {
+            guards: GuardContext {
+                institution: "GTBank".to_string(),
+                other_member_names: vec!["Samuel Iwebach".to_string()],
+                transfer_category_id: Some("transfers".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn post_validate_applies_the_transaction_guards_and_says_so() {
+        let mut household = good_tx_json();
+        household["description"] = json!("TRANSFER TO SAMUEL IWEBACHA FOR THE RENT");
+        household["category_id"] = json!("mi-corazon");
+        let mut charge = good_tx_json();
+        charge["description"] = json!("GTBank");
+        charge["notes"] = json!("WITHHOLDING TAX Interest run");
+        let raw = UnifiedRaw {
+            transactions: vec![household, charge],
+            ..Default::default()
+        };
+        let hints = make_hints(true, false, false);
+        let extraction = post_validate(raw, &hints, "acct_test", &guard_ctx()).unwrap();
+        assert_eq!(
+            extraction.transactions[0].category_id.as_deref(),
+            Some("transfers")
+        );
+        assert_eq!(
+            extraction.transactions[1].description,
+            "WITHHOLDING TAX Interest run"
+        );
+        assert!(
+            extraction
+                .notes
+                .iter()
+                .any(|n| n.contains("another household member"))
+        );
+        assert!(
+            extraction
+                .notes
+                .iter()
+                .any(|n| n.contains("named only after the bank"))
+        );
+    }
+
+    #[test]
+    fn post_validate_converts_a_pence_price_against_the_last_stored_holding() {
+        let ctx = UnifiedContext {
+            last_open_holdings: vec![HoldingSummary {
+                account_id: "acct_test".to_string(),
+                symbol: "FWRG".to_string(),
+                name: "FWRG".to_string(),
+                holding_type: "etf".to_string(),
+                quantity: "120".to_string(),
+                currency: "GBP".to_string(),
+                value: Some("6000.00".to_string()),
+                as_of: None,
+            }],
+            ..Default::default()
+        };
+        let mut holding = holding_json("FWRG", "120");
+        holding["price_per_unit"] = json!("5000");
+        holding["currency"] = json!("GBP");
+        let raw = UnifiedRaw {
+            holdings: vec![holding],
+            ..Default::default()
+        };
+        let hints = make_hints(false, true, false);
+        let extraction = post_validate(raw, &hints, "acct_test", &ctx).unwrap();
+        let h = &extraction.holdings[0];
+        assert_eq!(h.price_per_unit.unwrap().to_string(), "50");
+        assert!(extraction.notes.iter().any(|n| n.contains("FWRG")));
+    }
+
+    #[test]
+    fn a_present_but_unreadable_as_of_drops_the_row_instead_of_dating_it_today() {
+        let mut holding = holding_json("VUSA", "5");
+        holding["as_of"] = json!("end of November");
+        let raw = UnifiedRaw {
+            holdings: vec![holding, holding_json("VUSA", "5")],
+            ..Default::default()
+        };
+        let hints = make_hints(false, true, false);
+        let extraction =
+            post_validate(raw, &hints, "acct_test", &UnifiedContext::default()).unwrap();
+        assert_eq!(extraction.holdings.len(), 1);
+        assert!(extraction.notes.iter().any(|n| n.contains("invalid as_of")));
+    }
+
+    #[test]
+    fn the_prompt_names_the_other_household_members() {
+        let mut ctx = guard_ctx();
+        ctx.other_member_names = vec!["Samuel Iwebach".to_string()];
+        let prompt = build_unified_prompt(&make_hints(true, false, false), &ctx);
+        assert!(prompt.contains("Samuel Iwebach"));
+        assert!(!prompt.contains("{{"));
     }
 }

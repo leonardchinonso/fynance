@@ -2,6 +2,8 @@
 
 pub mod auth;
 pub mod error;
+pub mod import_trace;
+pub mod request_log;
 pub mod routes;
 pub mod state;
 pub mod static_files;
@@ -17,7 +19,6 @@ use axum::{
 };
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::CorsLayer;
-use tower_http::trace::TraceLayer;
 
 use crate::storage::Db;
 
@@ -287,6 +288,7 @@ pub fn build_router(db: Arc<Mutex<Db>>, loopback_only: bool) -> Router {
             "/investments/:id",
             delete(routes::investments::delete_investment),
         )
+        .layer(middleware::from_fn(request_log::record_route))
         .with_state(state.clone());
 
     Router::new()
@@ -297,9 +299,10 @@ pub fn build_router(db: Arc<Mutex<Db>>, loopback_only: bool) -> Router {
             auth::auth_middleware,
         ))
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
-        // Outermost: a panicking handler becomes a 500 instead of a dropped
-        // connection (the db mutex guard recovers from the poisoning).
+        // A panicking handler becomes a 500 instead of a dropped connection
+        // (the db mutex guard recovers from the poisoning).
         .layer(CatchPanicLayer::new())
+        // Outermost, so panics and auth rejections are logged too.
+        .layer(middleware::from_fn(request_log::log_request))
         .with_state(state)
 }

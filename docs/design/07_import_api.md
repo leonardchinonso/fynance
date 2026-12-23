@@ -484,6 +484,17 @@ curl -X POST http://127.0.0.1:7433/api/parse \
 
 ---
 
+### Checks on the parse result
+
+The model reads the documents; the server then checks its answer before building the preview, and says what it changed in `metadata.notes`:
+
+- **Dates.** Investment event dates are rewritten to `YYYY-MM-DDTHH:MM:SS` (a stray fourth time group such as `17:59:23:00` is dropped). A snapshot `as_of` that is present but unreadable drops the row; it is never dated today.
+- **Pence prices.** A GBP price about 100 times the last stored unit price for that symbol is converted to pounds; a price 20 times off either way is reported, not changed.
+- **Categories.** A payee the account has categorised the same way at the same amount (at least twice, at least 75% of the last 180 days) keeps that category. A row naming another household member (profile names plus `FYNANCE_PROFILE_ALIASES`) is set to the transfer category. A row described only as the bank's own name takes its remarks text as the description. A garbled Bolt merchant string is renamed Bolt.
+- **Balances.** A snapshot marked `derived` is kept only if the last known balance plus the upload's transactions gives its value; otherwise it is dropped and the note gives the figure it should be. A derived snapshot never overwrites a stored one: it is previewed as `duplicate` with `existing_value` set.
+- **Events.** A transfer parsed at price 0 matches the stored transfer with the same account, symbol, day and quantity, so it previews (and commits) as a duplicate. A zero fee on a vest, transfer or split is sent as no fee.
+- **All rows failed.** If every investment (or transaction) row is an error, a note says nothing would be imported.
+
 ## Stage 2: Commit Endpoints
 
 Each Stage 2 endpoint receives the `payload` field from the corresponding section of the `IngestionPreview` response. The frontend sends only the payloads the user has confirmed.
