@@ -1580,6 +1580,10 @@ mod tests {
                 super::super::periodic_holdings_parser::build_periodic_holdings_tool_schema(),
             ),
             ("unified", build_unified_tool_schema()),
+            (
+                "tax_documents",
+                super::super::tax_documents::parser::build_tool_schema(),
+            ),
         ];
         for (name, schema) in &schemas {
             let mut unions = 0usize;
@@ -1592,12 +1596,10 @@ mod tests {
     }
 
     fn check_strict_schema(path: &str, schema: &Value, unions: &mut usize) {
-        // A type array such as ["string", "null"] is a union-typed parameter
+        // Any type array such as ["string", "null"] is a union-typed parameter
         // and counts toward the limit.
-        if let Some(types) = schema.get("type").and_then(|t| t.as_array()) {
-            if types.iter().any(|t| t == "null") {
-                *unions += 1;
-            }
+        if schema.get("type").and_then(|t| t.as_array()).is_some() {
+            *unions += 1;
         }
         let Some(obj) = schema.as_object() else {
             return;
@@ -1632,6 +1634,12 @@ mod tests {
                     .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
                     .unwrap_or_default();
                 if let Some(props) = obj.get("properties").and_then(|p| p.as_object()) {
+                    for req in required.iter().copied() {
+                        assert!(
+                            props.contains_key(req),
+                            "{path}: required property '{req}' has no matching property definition"
+                        );
+                    }
                     for (key, value) in props {
                         // serde_json serialises keys alphabetically, so an
                         // optional property can precede a required one, and
