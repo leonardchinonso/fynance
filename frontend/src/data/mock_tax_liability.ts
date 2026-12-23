@@ -1,9 +1,15 @@
 import type { TaxLiability } from "@/bindings/TaxLiability"
+import { absMoney, isPositiveMoney, subMoney } from "@/lib/money"
 
 // Synthetic fixture for mock mode with internally consistent made-up figures.
-// It does not match the mock payslips.
-export function mockTaxLiability(taxYear: string, profileId: string): TaxLiability {
+// It does not match the mock payslips. `earlierYears` is the tax_inputs amount of PAYE
+// collected for earlier years, taken off the PAYE credited as the backend does.
+export function mockTaxLiability(taxYear: string, profileId: string, earlierYears = "0"): TaxLiability {
   const startYear = Number(taxYear.slice(0, 4))
+  const hasEarlierYears = isPositiveMoney(earlierYears)
+  const totalPaid = subMoney("5400.00", earlierYears)
+  const balance = subMoney("5526.00", totalPaid)
+  const earlierYearsLabel = "Less: PAYE collected for earlier years through the tax code"
   return {
     tax_year: taxYear,
     profile_id: profileId,
@@ -34,13 +40,18 @@ export function mockTaxLiability(taxYear: string, profileId: string): TaxLiabili
     class4: null,
     cgt: { status: "none", derived_headroom: "9070.00", stored_headroom: "0.00", tax: "0.00" },
     total_liability: "5526.00",
-    tax_paid: [{ key: "paye", label: "Tax deducted through PAYE", amount: "5400.00" }],
-    total_paid: "5400.00",
-    balance: "126.00",
+    tax_paid: [
+      { key: "paye", label: "Tax deducted through PAYE", amount: "5400.00" },
+      ...(hasEarlierYears
+        ? [{ key: "earlier_years_underpaid_in_code", label: earlierYearsLabel, amount: subMoney("0", earlierYears) }]
+        : []),
+    ],
+    total_paid: totalPaid,
+    balance,
     outcome: "due",
     balance_due_by: `${startYear + 2}-01-31`,
     payments_on_account: {
-      required: false, relevant_amount: "126.00", each: "0.00", due_dates: [],
+      required: false, relevant_amount: balance, each: "0.00", due_dates: [],
       reason: "The bill is below the payments on account threshold.",
     },
     student_loan: {
@@ -62,7 +73,16 @@ export function mockTaxLiability(taxYear: string, profileId: string): TaxLiabili
       { key: "income_tax", label: "Income tax", amount: "5526.00", kind: "tax" },
       { key: "total_liability", label: "Total liability", amount: "5526.00", kind: "total" },
       { key: "paid:paye", label: "Tax deducted through PAYE", amount: "5400.00", kind: "deduction" },
-      { key: "balance", label: "Balance to pay", amount: "126.00", kind: "total" },
+      ...(hasEarlierYears
+        ? [{
+            key: "paid:earlier_years_underpaid_in_code",
+            label: earlierYearsLabel,
+            amount: absMoney(earlierYears),
+            detail: "Taken off the PAYE above, so it is not credited against this year's bill",
+            kind: "deduction" as const,
+          }]
+        : []),
+      { key: "balance", label: "Balance to pay", amount: balance, kind: "total" },
     ],
     warnings: ["Capital gains tax is not included because no disposals were found."],
   }

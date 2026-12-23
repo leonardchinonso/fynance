@@ -15,7 +15,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import {
-  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, ratePercent, stepLabel, treatmentRank,
+  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, paidLineAmount, ratePercent, stepLabel, treatmentRank,
 } from "./liability_format"
 import { Dash, MONEY_RE, Money, SectionError, errorMessage } from "./tax_ui"
 
@@ -148,7 +148,7 @@ function Balance({ liability }: { liability: TaxLiability }) {
       {liability.tax_paid.map((p) => (
         <div key={p.key} className="flex justify-between">
           <span className="text-muted-foreground">{p.label}</span>
-          <Money amount={p.amount} currency={currency} />
+          <Money amount={paidLineAmount(p.amount)} currency={currency} />
         </div>
       ))}
       <div className="flex justify-between border-t pt-1">
@@ -214,9 +214,10 @@ function InputsForm({
 }: { inputs: TaxInputs; profileId: string; taxYear: string; onSaved: () => void }) {
   const [atSource, setAtSource] = useState(inputs.tax_deducted_at_source)
   const [onAccount, setOnAccount] = useState(inputs.payments_on_account_paid)
+  const [earlierYears, setEarlierYears] = useState(inputs.earlier_years_underpaid_in_code)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const valid = MONEY_RE.test(atSource) && MONEY_RE.test(onAccount)
+  const valid = MONEY_RE.test(atSource) && MONEY_RE.test(onAccount) && MONEY_RE.test(earlierYears)
 
   async function save() {
     setSaving(true)
@@ -228,6 +229,7 @@ function InputsForm({
         aea_claimed: null,
         tax_deducted_at_source: atSource,
         payments_on_account_paid: onAccount,
+        earlier_years_underpaid_in_code: earlierYears,
       })
       onSaved()
     } catch (err) {
@@ -246,6 +248,10 @@ function InputsForm({
       <label className="space-y-1">
         <span className="block text-xs text-muted-foreground">Payments on account already made</span>
         <Input inputMode="decimal" className="w-44" value={onAccount} onChange={(e) => setOnAccount(e.target.value)} aria-invalid={!MONEY_RE.test(onAccount)} />
+      </label>
+      <label className="max-w-64 space-y-1">
+        <span className="block text-xs text-muted-foreground">Underpaid tax for earlier years included in your tax code</span>
+        <Input inputMode="decimal" className="w-44" value={earlierYears} onChange={(e) => setEarlierYears(e.target.value)} aria-invalid={!MONEY_RE.test(earlierYears)} />
       </label>
       <Button size="sm" variant="outline" disabled={!valid || saving} onClick={() => void save()}>
         {saving ? "Saving..." : "Save"}

@@ -133,6 +133,26 @@ describe("buildTaxPack computation", () => {
     expect(c!.studentLoanLine).toContain("£900.00")
   })
 
+  it("prints the earlier years line once, as a positive Less row, and carries it into the balance", () => {
+    const c = build(summary(), records, mockTaxLiability("2025-26", "p1", "1000.00")).computation!
+    const label = "Less: PAYE collected for earlier years through the tax code"
+    expect(c.taxPaid).toEqual([
+      { label: "Tax deducted through PAYE", amount: "£5,400.00" },
+      { label, amount: "£1,000.00" },
+    ])
+    expect(c.steps.filter((s) => s.label.includes("earlier years"))).toEqual([
+      expect.objectContaining({ label, amount: "£1,000.00", kind: "deduction" }),
+    ])
+    expect(c.totalPaid).toBe("£4,400.00")
+    expect(c.balance.amount).toBe("£1,126.00")
+  })
+
+  it("keeps the scope footnote as the one place the caveat lives", () => {
+    const c = build(summary(), records, mockTaxLiability("2025-26", "p1")).computation!
+    expect(c.warnings).toEqual(["Capital gains tax is not included because no disposals were found."])
+    expect(c.notes.join(" ")).toContain("England, Wales and Northern Ireland rates only")
+  })
+
   it("shows a refund as a positive amount", () => {
     const refund: TaxLiability = { ...mockTaxLiability("2025-26", "p1"), balance: "-75.50", outcome: "refund" }
     const c = build(summary(), records, refund).computation!

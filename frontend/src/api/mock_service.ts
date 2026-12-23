@@ -1475,6 +1475,7 @@ export class MockApiService implements ApiService {
         aea_claimed: true,
         tax_deducted_at_source: "0",
         payments_on_account_paid: "0",
+        earlier_years_underpaid_in_code: "0",
         updated_at: null,
       }
     )
@@ -1498,6 +1499,8 @@ export class MockApiService implements ApiService {
       aea_claimed: body.aea_claimed ?? current.aea_claimed,
       tax_deducted_at_source: body.tax_deducted_at_source ?? current.tax_deducted_at_source,
       payments_on_account_paid: body.payments_on_account_paid ?? current.payments_on_account_paid,
+      earlier_years_underpaid_in_code:
+        body.earlier_years_underpaid_in_code ?? current.earlier_years_underpaid_in_code,
       updated_at: new Date().toISOString(),
     }
     this.taxInputs.set(`${profileId}/${taxYear}`, next)
@@ -1595,7 +1598,8 @@ export class MockApiService implements ApiService {
 
   async getTaxLiability(taxYear: string, profileId: string): Promise<TaxLiability> {
     await delay(DELAY_MS)
-    return mockTaxLiability(taxYear, profileId)
+    const earlierYears = this.taxInputs.get(`${profileId}/${taxYear}`)?.earlier_years_underpaid_in_code
+    return mockTaxLiability(taxYear, profileId, earlierYears)
   }
 
   // ── Investments ───────────────────────────────────────────────────
@@ -2070,6 +2074,7 @@ function mockTax(
       aea_claimed: true,
       tax_deducted_at_source: "0",
       payments_on_account_paid: "0",
+      earlier_years_underpaid_in_code: "0",
       updated_at: null,
     },
   }
