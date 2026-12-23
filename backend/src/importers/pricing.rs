@@ -17,13 +17,17 @@ fn rates_for(agent: Agent) -> AgentRates {
             input_per_mtok: Decimal::from(1u64),
             output_per_mtok: Decimal::from(5u64),
         },
+        // Rates track the Claude 5.5 generation this app defaults to. The
+        // table keys on families, so pinning an older model through
+        // FYNANCE_IMPORT_LLM_MODEL makes the estimate a little generous:
+        // Sonnet 4.x was 3/15 and Opus 4.x was 5/25.
         Agent::Sonnet => AgentRates {
-            input_per_mtok: Decimal::from(3u64),
-            output_per_mtok: Decimal::from(15u64),
+            input_per_mtok: Decimal::from(2u64),
+            output_per_mtok: Decimal::from(10u64),
         },
         Agent::Opus => AgentRates {
-            input_per_mtok: Decimal::from(5u64),
-            output_per_mtok: Decimal::from(25u64),
+            input_per_mtok: Decimal::from(4u64),
+            output_per_mtok: Decimal::from(20u64),
         },
         Agent::Flash => AgentRates {
             input_per_mtok: Decimal::new(75, 2),
@@ -109,7 +113,9 @@ mod tests {
             Some(Agent::Haiku)
         );
         assert_eq!(agent_from_model("claude-sonnet-4-6"), Some(Agent::Sonnet));
+        assert_eq!(agent_from_model("claude-sonnet-5-5"), Some(Agent::Sonnet));
         assert_eq!(agent_from_model("claude-opus-4-7"), Some(Agent::Opus));
+        assert_eq!(agent_from_model("claude-opus-5-5"), Some(Agent::Opus));
         assert_eq!(agent_from_model("gemini-3.8-flash"), Some(Agent::Flash));
         assert_eq!(
             agent_from_model("gemini-3.5-flash-lite"),
@@ -146,16 +152,16 @@ mod tests {
 
     #[test]
     fn test_cost_for_sonnet() {
-        // 100k input @ $3/M, 50k output @ $15/M => 0.30 + 0.75 = 1.05
+        // 100k input @ $2/M, 50k output @ $10/M => 0.20 + 0.50 = 0.70
         let cost = cost_for(Agent::Sonnet, 100_000, 50_000);
-        assert_eq!(cost, d("1.05"));
+        assert_eq!(cost, d("0.70"));
     }
 
     #[test]
     fn test_cost_for_opus() {
-        // 200k input @ $5/M, 20k output @ $25/M => 1.00 + 0.50 = 1.50
+        // 200k input @ $4/M, 20k output @ $20/M => 0.80 + 0.40 = 1.20
         let cost = cost_for(Agent::Opus, 200_000, 20_000);
-        assert_eq!(cost, d("1.50"));
+        assert_eq!(cost, d("1.20"));
     }
 
     #[test]

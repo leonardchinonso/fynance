@@ -89,17 +89,19 @@ pub fn build_tool_schema() -> Value {
     json!({
         "type": "object",
         "required": ["detection_confidence", "documents"],
+        "additionalProperties": false,
         "properties": {
             "detection_confidence": {
-                "type": "number", "minimum": 0.0, "maximum": 1.0,
-                "description": "Confidence that this file contains payslips or P60s."
+                "type": "number",
+                "description": "Confidence [0.0–1.0] that this file contains payslips or P60s."
             },
             "documents": {
                 "type": "array",
                 "description": "One element per payslip or P60 in the file.",
                 "items": {
                     "type": "object",
-                    "required": ["document_type", "employer", "line_items", "row_confidence"],
+                    "required": ["document_type", "employer", "paye_reference", "pay_date", "period_start", "period_end", "printed_tax_year", "currency", "line_items", "row_confidence", "notes"],
+                    "additionalProperties": false,
                     "properties": {
                         "document_type": { "type": "string", "enum": ["payslip", "p60", "other"] },
                         "employer": { "type": ["string", "null"], "description": "Employer name as printed." },
@@ -113,7 +115,8 @@ pub fn build_tool_schema() -> Value {
                             "type": "array",
                             "items": {
                                 "type": "object",
-                                "required": ["code", "amount", "basis"],
+                                "required": ["code", "label", "amount", "basis"],
+                                "additionalProperties": false,
                                 "properties": {
                                     "code": { "type": "string", "enum": LINE_CODES },
                                     "label": { "type": ["string", "null"], "description": "Wording printed beside the figure." },
@@ -122,7 +125,10 @@ pub fn build_tool_schema() -> Value {
                                 }
                             }
                         },
-                        "row_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                        "row_confidence": {
+                            "type": "number",
+                            "description": "Confidence [0.0–1.0] that this document's fields were read correctly."
+                        },
                         "notes": { "type": ["string", "null"] }
                     }
                 }

@@ -95,23 +95,26 @@ impl LlmPeriodicHoldingsParser {
 
 // ── Tool schema ─────────────────────────────────────────────────────────────
 
+// Strict-tool schema shape: every property required (null where a value may
+// be absent), additionalProperties false, no numeric constraints. The
+// compliance test in unified_parser.rs enforces the Claude 5.5 limits.
 pub(crate) fn build_periodic_holdings_tool_schema() -> Value {
     json!({
         "type": "object",
         "required": ["detection_confidence", "rows"],
+        "additionalProperties": false,
         "properties": {
             "detection_confidence": {
                 "type": "number",
-                "minimum": 0.0,
-                "maximum": 1.0,
-                "description": "Confidence that periodic balance snapshots were correctly computed."
+                "description": "Confidence [0.0–1.0] that periodic balance snapshots were correctly computed."
             },
             "rows": {
                 "type": "array",
                 "description": "One element per balance snapshot at a period boundary.",
                 "items": {
                     "type": "object",
-                    "required": ["symbol", "name", "holding_type", "quantity", "value", "currency", "as_of", "row_confidence"],
+                    "required": ["symbol", "name", "holding_type", "quantity", "price_per_unit", "value", "currency", "as_of", "sub_account", "row_confidence", "derived"],
+                    "additionalProperties": false,
                     "properties": {
                         "symbol": {
                             "type": "string",
@@ -153,9 +156,7 @@ pub(crate) fn build_periodic_holdings_tool_schema() -> Value {
                         },
                         "row_confidence": {
                             "type": "number",
-                            "minimum": 0.0,
-                            "maximum": 1.0,
-                            "description": "Confidence that this snapshot is correct."
+                            "description": "Confidence [0.0–1.0] that this snapshot is correct."
                         },
                         "derived": {
                             "type": "boolean",

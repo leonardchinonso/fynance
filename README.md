@@ -216,10 +216,10 @@ The variables below can be set any of the three ways described in [Configuring t
 | `FYNANCE_LOG_LEVEL` | `info` | No | Log verbosity. Options: `trace`, `debug`, `info`, `warn`, `error` |
 | `FYNANCE_ANTHROPIC_API_KEY` | (none) | One of these two | Console API key (`sk-ant-api...`) from [console.anthropic.com](https://console.anthropic.com/). Pay-per-token billing |
 | `FYNANCE_CLAUDE_CODE_OAUTH_TOKEN` | (none) | One of these two | Claude Pro/Max subscription token (`sk-ant-oat01...`) from `claude setup-token`. Billed against your subscription's Agent SDK credit pool, not per-token |
-| `FYNANCE_IMPORT_LLM_MODEL` | `claude-sonnet-4-6` | No | Claude model used by the CSV/statement parser (Haiku can be set to cut cost) |
+| `FYNANCE_IMPORT_LLM_MODEL` | `claude-sonnet-5-5` | No | Claude model used by the CSV/statement parser (Haiku can be set to cut cost) |
 | `FYNANCE_IMPORT_MIN_DETECT_CONF` | `0.80` | No | File-level detection confidence threshold (0.0 to 1.0). Import fails hard below this |
 | `FYNANCE_IMPORT_MIN_ROW_CONF` | `0.70` | No | Row-level confidence threshold (0.0 to 1.0). Rows below this are skipped with a warning |
-| `FYNANCE_PARSE_PDF_MODEL` | `claude-sonnet-4-6` | No | More capable model used for PDF/visual document parsing |
+| `FYNANCE_PARSE_PDF_MODEL` | `claude-sonnet-5-5` | No | More capable model used for PDF/visual document parsing |
 | `FYNANCE_PARSE_PROVIDER` | `anthropic` | No | LLM provider for `/api/parse` and import: `anthropic` (default), `openai`, or `gemini` |
 | `FYNANCE_OPENAI_API_KEY` / `_TEXT_MODEL` / `_PDF_MODEL` | (none) | No | OpenAI credentials and models, used only when `FYNANCE_PARSE_PROVIDER=openai`. The key is required for OpenAI itself and optional when `FYNANCE_OPENAI_BASE_URL` is set. See `.env.example` |
 | `FYNANCE_OPENAI_BASE_URL` | `https://api.openai.com/v1` | No | Base URL for the `openai` provider. Point it at any OpenAI-compatible server, e.g. a local llama.cpp server at `http://127.0.0.1:8080/v1`. Must be a full `http`/`https` URL with no query or fragment |

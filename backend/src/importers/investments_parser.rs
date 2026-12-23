@@ -42,16 +42,18 @@ pub struct ParsedInvestmentRow {
 
 // ── Tool schema ──────────────────────────────────────────────────────────────
 
+// Strict-tool schema shape: every property required (null where a value may
+// be absent), additionalProperties false, no numeric constraints. The
+// compliance test in unified_parser.rs enforces the Claude 5.5 limits.
 pub fn build_investments_tool_schema() -> Value {
     json!({
         "type": "object",
         "required": ["detection_confidence", "rows"],
+        "additionalProperties": false,
         "properties": {
             "detection_confidence": {
                 "type": "number",
-                "minimum": 0.0,
-                "maximum": 1.0,
-                "description": "Confidence that this file contains investment event data."
+                "description": "Confidence [0.0–1.0] that this file contains investment event data."
             },
             "rows": {
                 "type": "array",
@@ -59,9 +61,11 @@ pub fn build_investments_tool_schema() -> Value {
                 "items": {
                     "type": "object",
                     "required": [
-                        "event_type", "symbol", "date", "quantity",
-                        "price_per_share", "fee", "currency", "row_confidence"
+                        "event_type", "symbol", "date", "quantity", "price_per_share",
+                        "total_value", "fee", "currency", "fee_currency", "notes",
+                        "row_confidence"
                     ],
+                    "additionalProperties": false,
                     "properties": {
                         "event_type": {
                             "type": "string",
@@ -106,9 +110,7 @@ pub fn build_investments_tool_schema() -> Value {
                         },
                         "row_confidence": {
                             "type": "number",
-                            "minimum": 0.0,
-                            "maximum": 1.0,
-                            "description": "Confidence that this row was correctly parsed."
+                            "description": "Confidence [0.0–1.0] that this row was correctly parsed."
                         }
                     }
                 }

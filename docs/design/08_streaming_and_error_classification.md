@@ -225,7 +225,7 @@ event: phase
 data: {"phase":"sending_to_llm","message":"Sending 2 files to AI model"}
 
 event: llm_start
-data: {"model":"claude-sonnet-4-6","input_tokens":45231}
+data: {"model":"claude-sonnet-5-5","input_tokens":45231}
 
 event: llm_progress
 data: {"output_tokens":1200,"elapsed_ms":8500}
@@ -461,6 +461,20 @@ Distinct error codes that the frontend can match on to show appropriate messages
 | Response missing tool_use block | 502 | `upstream_no_tool_use` | "The AI service did not return structured data. Try again." |
 | Model output truncated at its token cap (any provider) | 400 | `response_truncated` | "The model hit its output limit. Split the upload into smaller batches." |
 | Document-conversion step (pdf-extract tool) failed | 400 | `document_conversion_failed` | "Could not convert this PDF for the configured provider. Check the pdf-extract setup, or use native PDF mode." |
+
+### Claude 5.5 tool-call behaviour
+
+Claude 5.5 rejects a forced `tool_choice` (`{"type": "tool"}` or `any`) with a 400 on
+every request, so Anthropic requests send `tool_choice: {"type": "auto"}` with the tool
+marked `strict: true`. Effects on the table above:
+
+- A reply with no tool_use block is retried once before failing: with `auto` the model
+  may answer in plain text instead of calling the tool.
+- No tool_use block **and** a `max_tokens` stop classifies as `response_truncated`, not
+  `upstream_no_tool_use`: adaptive thinking (on by default on 5.5) counts against the
+  output budget and can exhaust it before or during the call.
+- Thinking blocks stream before the tool_use block; `SseAccumulator` records only
+  `tool_use` blocks and `input_json_delta` events, so they are skipped.
 
 ### How to implement
 
