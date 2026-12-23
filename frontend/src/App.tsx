@@ -32,6 +32,10 @@ const CgtReportPage = lazy(() =>
   import("@/pages/reports/cgt/cgt_report_page").then((m) => ({ default: m.CgtReportPage })),
 )
 
+const PensionPage = lazy(() =>
+  import("@/pages/reports/pension/pension_page").then((m) => ({ default: m.PensionPage })),
+)
+
 function getHomepage(): string {
   try {
     return localStorage.getItem("fynance-homepage") || "/portfolio"
@@ -62,6 +66,14 @@ function Layout() {
           <Route path="/reports/tax" element={<TaxPage />} />
           <Route path="/reports" element={<ReportsLanding />} />
           <Route path="/reports/documents" element={<DocumentsPage />} />
+          <Route
+            path="/reports/pension"
+            element={
+              <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading report…</div>}>
+                <PensionPage />
+              </Suspense>
+            }
+          />
           <Route
             path="/reports/cgt"
             element={

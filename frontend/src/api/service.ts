@@ -36,6 +36,10 @@ import type { InvestmentsImportPayload } from "@/bindings/InvestmentsImportPaylo
 import type { InvestmentImportResult } from "@/bindings/InvestmentImportResult"
 import type { TaxDocumentsImportPayload } from "@/bindings/TaxDocumentsImportPayload"
 import type { TaxDocumentsImportResult } from "@/bindings/TaxDocumentsImportResult"
+import type { PensionReport } from "@/bindings/PensionReport"
+import type { PensionInputs } from "@/bindings/PensionInputs"
+import type { PutPensionInputsPayload } from "@/bindings/PutPensionInputsPayload"
+import type { TaxConfigEntry } from "@/bindings/TaxConfigEntry"
 import type { InvestmentEvent } from "@/bindings/InvestmentEvent"
 import type { InvestmentHistoryRow } from "@/bindings/InvestmentHistoryRow"
 import type { CreateInvestmentEventBody } from "@/bindings/CreateInvestmentEventBody"
@@ -359,6 +363,27 @@ export interface ApiService {
   getTaxSummary(taxYear: string, profileId: string): Promise<TaxYearSummary>
   /** The self-assessment computation. Maps to `GET /api/tax/liability/:tax_year?profile_id=`. */
   getTaxLiability(taxYear: string, profileId: string): Promise<TaxLiability>
+
+  // ── Pension ─────────────────────────────────────────────────────────
+  /**
+   * The whole pension report for one profile: the tapered allowance position
+   * per tax year with carry-forward, what is free right now, excluded
+   * transfer-ins and the pot. Maps to `GET /api/pension/report?profile_id=`.
+   */
+  getPensionReport(profileId: string): Promise<PensionReport>
+  /**
+   * Store one profile's pension income overrides for a tax year, the fallback
+   * the taper uses when the liability computation fails. The body replaces the
+   * stored row: an absent or null field is stored as NULL (no override). Maps
+   * to `PUT /api/pension/inputs`.
+   */
+  putPensionInputs(body: PutPensionInputsPayload): Promise<PensionInputs>
+  /**
+   * Statutory tax parameters for one tax year. Maps to
+   * `GET /api/tax-config?tax_year=`; the response wraps the list in an
+   * `entries` key, which this unwraps.
+   */
+  getTaxConfig(taxYear: string): Promise<TaxConfigEntry[]>
 
   // ── Investments ───────────────────────────────────────────────────
   /** List investment events. Maps to `GET /api/investments`. */

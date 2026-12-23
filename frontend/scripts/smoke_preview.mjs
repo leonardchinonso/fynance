@@ -754,7 +754,56 @@ async function runView(browser, view) {
   })
   await shot(page, `preview_${label}_13b_investments_history`)
 
-  // 15. View state survives a refresh (plan 31): year, profile, editor dialog, filters, period.
+  // 15. Pension report — heading, the "free right now" headline rendered as a
+  //     money figure (the exact amount moves with the tax year, so assert the
+  //     shape, not the number), the year table and both charts, then a forecast
+  //     param written to the URL and surviving a cold reload.
+  await page.goto(`${BASE}/reports/pension?profile=alex`, { waitUntil: "domcontentloaded" })
+  await page.getByRole("heading", { name: /^pension report$/i }).waitFor({ timeout: 15000 })
+  await page.getByText(/free right now/i).first().waitFor({ timeout: 15000 })
+  const headline = page.getByRole("main").locator("p.text-3xl").first()
+  await headline.waitFor({ timeout: 15000 })
+  const headlineText = await headline.textContent()
+  if (!/£\d[\d,]*\.00/.test(headlineText ?? "")) {
+    throw new Error(`Free-right-now headline is not a money figure: ${headlineText}`)
+  }
+  await page.getByText(/annual allowance by tax year/i).first().waitFor({ timeout: 10000 })
+  await page.getByText(/^cumulative$/i).first().waitFor({ timeout: 10000 })
+  await page.getByText(/forecast in today's money/i).first().waitFor({ timeout: 10000 })
+  await page.getByText(/^at retirement$/i).first().waitFor({ timeout: 10000 })
+  await shot(page, `preview_${label}_14_pension`)
+
+  // Forecast params live in the URL. Type a decimal money figure key by key:
+  // the input's draft must survive the invalid mid-string states ("1234.")
+  // and the finished value must land in the URL. Triple-click selects the
+  // current value so the typing replaces rather than appends to it.
+  const contribInput = page.getByLabel(/monthly contribution/i)
+  await contribInput.click({ clickCount: 3 })
+  await contribInput.pressSequentially("1234.5", { delay: 40 })
+  await page.waitForURL(/contrib=1234\.5/, { timeout: 5000 })
+  const contribTyped = await contribInput.inputValue()
+  if (contribTyped !== "1234.5") {
+    throw new Error(`Key-by-key typing corrupted the contribution input (got "${contribTyped}")`)
+  }
+  const horizonInput = page.getByLabel(/horizon/i)
+  await horizonInput.click({ clickCount: 3 })
+  await horizonInput.pressSequentially("60", { delay: 40 })
+  await page.waitForURL(/horizon=60/, { timeout: 5000 })
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await page.getByRole("heading", { name: /^pension report$/i }).waitFor({ timeout: 15000 })
+  const horizonAfter = page.getByLabel(/horizon/i)
+  await horizonAfter.waitFor({ timeout: 15000 })
+  const horizonValue = await horizonAfter.inputValue()
+  if (horizonValue !== "60") {
+    throw new Error(`Horizon param did not survive reload (got "${horizonValue}")`)
+  }
+  const contribAfter = await page.getByLabel(/monthly contribution/i).inputValue()
+  if (contribAfter !== "1234.5") {
+    throw new Error(`Contribution param did not survive reload (got "${contribAfter}")`)
+  }
+  await shot(page, `preview_${label}_14b_pension_url_state`)
+
+  // 16. View state survives a refresh (plan 31): year, profile, editor dialog, filters, period.
   await checkViewStateSurvivesRefresh(ctx, page, label)
 
   await ctx.close()

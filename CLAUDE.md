@@ -231,6 +231,9 @@ GET    /api/investments/capital-gains        # UK CGT report (?tax_year=YYYY-YY 
 
 GET    /api/tax/liability/:tax_year?profile_id=   # whole self-assessment bill: income tax, Class 4 NIC, CGT, less tax paid, with the working
 
+GET    /api/pension/report?profile_id=        # tapered annual allowance per tax year: taper working, carry-forward, what is free now, pot, excluded transfer-ins
+PUT    /api/pension/inputs                    # store a profile's pension income overrides for a tax year (the taper's fallback when the liability fails)
+
 GET    /api/ingestion/checklist/:month        # per-month ingestion checklist status
 POST   /api/ingestion/checklist/:month/:account_id   # mark an account complete for a month
 

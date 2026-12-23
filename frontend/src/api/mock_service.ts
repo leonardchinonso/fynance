@@ -53,7 +53,12 @@ import type { TaxComputation } from "@/bindings/TaxComputation"
 import type { TaxBandResult } from "@/bindings/TaxBandResult"
 import type { TaxInputs } from "@/bindings/TaxInputs"
 import type { TaxLiability } from "@/bindings/TaxLiability"
+import type { PensionReport } from "@/bindings/PensionReport"
+import type { PensionInputs } from "@/bindings/PensionInputs"
+import type { PutPensionInputsPayload } from "@/bindings/PutPensionInputsPayload"
+import type { TaxConfigEntry } from "@/bindings/TaxConfigEntry"
 import { mockTaxLiability } from "@/data/mock_tax_liability"
+import { mockIncomeTaxConfig, mockPensionReport } from "@/data/mock_pension_report"
 import type { DerivedBroughtForwardLosses } from "@/bindings/DerivedBroughtForwardLosses"
 import type { PutTaxInputsPayload } from "@/bindings/PutTaxInputsPayload"
 import type { S104PoolState } from "@/bindings/S104PoolState"
@@ -161,6 +166,10 @@ export class MockApiService implements ApiService {
   // Per-(profile, tax year) tax inputs, keyed "profileId/taxYear". Mock mode
   // keeps them in memory so the band selector round-trips like it does live.
   private taxInputs = new Map<string, TaxInputs>()
+
+  // Per-(profile, tax year) pension income overrides, keyed the same way, so
+  // PUT /api/pension/inputs round-trips in memory like it does live.
+  private pensionInputs = new Map<string, PensionInputs>()
 
   // In-memory investment-events ledger so the Investments page renders and
   // mutates in mock mode. Mirrors the CGT mock symbols (VUSA, AAPL).
@@ -1600,6 +1609,34 @@ export class MockApiService implements ApiService {
     await delay(DELAY_MS)
     const earlierYears = this.taxInputs.get(`${profileId}/${taxYear}`)?.earlier_years_underpaid_in_code
     return mockTaxLiability(taxYear, profileId, earlierYears)
+  }
+
+  // ── Pension ─────────────────────────────────────────────────────────
+
+  /** Maps to `GET /api/pension/report?profile_id=`. */
+  async getPensionReport(profileId: string): Promise<PensionReport> {
+    await delay(DELAY_MS)
+    return mockPensionReport(profileId)
+  }
+
+  /** Maps to `PUT /api/pension/inputs`; stores the row and returns it. */
+  async putPensionInputs(body: PutPensionInputsPayload): Promise<PensionInputs> {
+    await delay(DELAY_MS)
+    const row: PensionInputs = {
+      profile_id: body.profile_id,
+      tax_year: body.tax_year,
+      adjusted_income: body.adjusted_income ?? null,
+      threshold_income: body.threshold_income ?? null,
+      updated_at: new Date().toISOString().slice(0, 19),
+    }
+    this.pensionInputs.set(`${row.profile_id}/${row.tax_year}`, row)
+    return row
+  }
+
+  /** Maps to `GET /api/tax-config?tax_year=`; synthetic statutory income bands. */
+  async getTaxConfig(taxYear: string): Promise<TaxConfigEntry[]> {
+    await delay(DELAY_MS)
+    return mockIncomeTaxConfig(taxYear)
   }
 
   // ── Investments ───────────────────────────────────────────────────

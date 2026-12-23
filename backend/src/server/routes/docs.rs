@@ -617,6 +617,64 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                         "gift_aid_total": { "type": "string" },
                         "non_gift_aid_total": { "type": "string" }
                     }
+                },
+                "PensionReport": {
+                    "type": "object",
+                    "description": concat!(
+                        "The whole pension position for one profile (plan 33): the tapered annual allowance ",
+                        "per tax year with carry-forward, what is free to contribute now, the excluded ",
+                        "transfer-ins and the pot. Every figure is a decimal string; converted amounts are in ",
+                        "`currency`. England, Wales and Northern Ireland rules; the excess-contribution charge ",
+                        "is not computed. The taper's threshold income is not adjusted for relief at source or ",
+                        "salary sacrifice, and where a payslip carries no taxable-pay line (pay falls back to ",
+                        "gross) net-pay contributions sit inside it."
+                    ),
+                    "required": ["profile_id", "currency", "current_tax_year", "generated_at", "lump_sum_allowance", "pot", "years", "available_now", "excluded_transfers", "warnings"],
+                    "properties": {
+                        "profile_id": { "type": "string" },
+                        "currency": { "type": "string", "description": "The preferred currency every converted amount is in." },
+                        "current_tax_year": { "type": "string", "example": "2026-27" },
+                        "generated_at": { "type": "string", "description": "UTC, `YYYY-MM-DDTHH:MM:SS`." },
+                        "lump_sum_allowance": { "type": "string", "nullable": true, "description": "The current year's maximum tax-free cash. Null when the current year has no pension parameters." },
+                        "pot": {
+                            "type": "object",
+                            "nullable": true,
+                            "description": "The profile's pension accounts: `value` (the sum in `currency`, null when no account has a balance), `as_of` (the earliest balance date behind the total, so it is never claimed fresher than its oldest account) and `accounts` (account_id, name, value in the account's own currency, currency). Null when the profile has no pension accounts."
+                        },
+                        "years": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "description": "One tax year, current first then the previous three, newest first: `tax_year`; `allowance` and `tapered_allowance` (null when the year has no pension parameters); `taper` (applies, threshold_income?, adjusted_income?, income_source liability|user|none, reduction); `input` (total, employee?, employer?, months of `YYYY-MM` amounts, oldest first); `unused` (max(0, tapered - input), null without parameters or without pension activity in or before the year); `carry_forward_from` (the previous three years, oldest first: tax_year and unused?); `carry_forward_available` (their sum; years without parameters or pension activity contribute nothing)."
+                            }
+                        },
+                        "available_now": { "type": "object", "description": "this_year_unused?, carry_forward, total = max(0, tapered allowance + carry-forward - input), so an over-contribution eats the carry-forward first and the total floors at zero. Null when the current year has no pension parameters." },
+                        "excluded_transfers": { "type": "object", "description": "total and rows (date `YYYY-MM-DD`, amount, note): the inflows whose notes mark them as transfer-ins, listed so nothing is hidden." },
+                        "warnings": { "type": "array", "items": { "type": "string" }, "description": "Missing parameters, unassessed income, zero-filled months and over-contribution; the current year first." }
+                    }
+                },
+                "PensionInputs": {
+                    "type": "object",
+                    "description": "One profile's pension income overrides for a tax year: when both figures are set they take precedence over the liability computation, so the taper can be corrected for partial, wrong or year-to-date payslips. NULL means not set.",
+                    "required": ["profile_id", "tax_year"],
+                    "properties": {
+                        "profile_id": { "type": "string" },
+                        "tax_year": { "type": "string", "example": "2024-25" },
+                        "adjusted_income": { "type": "string", "nullable": true },
+                        "threshold_income": { "type": "string", "nullable": true },
+                        "updated_at": { "type": "string", "nullable": true, "description": "UTC, absent when never written." }
+                    }
+                },
+                "PutPensionInputsPayload": {
+                    "type": "object",
+                    "description": "The body replaces the stored row: a field that is absent or null is stored as NULL (no override), so sending both figures keeps both and sending one null clears it.",
+                    "required": ["profile_id", "tax_year"],
+                    "properties": {
+                        "profile_id": { "type": "string" },
+                        "tax_year": { "type": "string", "example": "2024-25" },
+                        "adjusted_income": { "type": "string", "nullable": true },
+                        "threshold_income": { "type": "string", "nullable": true }
+                    }
                 }
             }
         },
@@ -1829,7 +1887,9 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                     "inclusive date ranges, not a special case, so a future Budget needs a row rather than ",
                     "a code change. `rate` is a decimal fraction: 24% is 0.24. Entries of `kind` `income` ",
                     "carry the income tax and National Insurance parameters the tax liability reads, one ",
-                    "entry per key per year, with the key in `rate_kind` and the value in `amount` or `rate`."
+                    "entry per key per year, with the key in `rate_kind` and the value in `amount` or `rate`. ",
+                    "Entries of `kind` `pension` carry the annual allowance parameters the pension report ",
+                    "reads, the same way; the PUT refuses them (seeded law, not user-editable)."
                 ),
                 "parameters": [
                     {
@@ -1863,12 +1923,14 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                 "description": concat!(
                     "Replaces the entries of each family present in the payload for the named year rather ",
                     "than merging into it. There are two families: CGT (`aea` and `rate`) and income tax ",
-                    "(`income`); a payload carrying one family leaves the other untouched, and an empty ",
-                    "`entries` list clears the whole year. The entries of a family are a set that must tile ",
-                    "the year: a partial update could leave a gap between two rate bands, and a disposal ",
-                    "falling in that gap would have no rate to be charged at. Rates are validated as ",
-                    "fractions between 0 and 1, so sending 24 instead of 0.24 is rejected rather than ",
-                    "computing a bill 100x too large."
+                    "(`income`); a payload carrying one family leaves the other untouched. The `pension` ",
+                    "entries (the annual allowance parameters the pension report reads) are seeded law, ",
+                    "cannot be sent through this PUT, and are never removed by a CGT or income payload: ",
+                    "only an empty `entries` list clears the whole year, until the next restart reseeds it. ",
+                    "The entries of a family are a set that must tile the year: a partial update could ",
+                    "leave a gap between two rate bands, and a disposal falling in that gap would have no ",
+                    "rate to be charged at. Rates are validated as fractions between 0 and 1, so sending ",
+                    "24 instead of 0.24 is rejected rather than computing a bill 100x too large."
                 ),
                 "requestBody": {
                     "required": true,
@@ -1999,6 +2061,57 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                             }
                         }
                     }
+                }
+            }
+        },
+        "/api/pension/report": {
+            "get": {
+                "summary": "Pension annual allowance report for one profile",
+                "description": concat!(
+                    "The tapered annual allowance position per tax year: the standard allowance, the taper ",
+                    "working (threshold and adjusted income, the reduction, the tapered allowance), the money ",
+                    "into the pension accounts for the year split into employee and employer and listed month ",
+                    "by month, the unused allowance and the carry-forward from the previous three years, plus ",
+                    "what is free to contribute now, the excluded transfer-ins and the pot. A complete income ",
+                    "override at `PUT /api/pension/inputs` wins for the year, so the taper can be corrected ",
+                    "for partial, wrong or year-to-date payslips; otherwise income comes from the liability ",
+                    "computation, but only when the year has employment or self-employment income; otherwise ",
+                    "the year is reported not assessed with the reason named in a warning, never as a silent ",
+                    "zero taper. A year without pension parameters shows nulls and a warning instead of ",
+                    "failing the request. England, Wales and Northern Ireland rules; the excess-contribution ",
+                    "charge is not computed."
+                ),
+                "parameters": [
+                    { "name": "profile_id", "in": "query", "required": true, "schema": { "type": "string" }, "description": "The profile whose pension position to report." }
+                ],
+                "responses": {
+                    "200": { "description": "The report.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PensionReport" } } } },
+                    "400": { "description": "profile_id is missing (missing_profile_id) or unknown (profile_not_found).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+                }
+            }
+        },
+        "/api/pension/inputs": {
+            "put": {
+                "summary": "Store a profile's pension income overrides for one tax year",
+                "description": concat!(
+                    "The income override the taper uses when both figures are set: it takes precedence over ",
+                    "the liability computation, so the taper can be corrected for partial, wrong or ",
+                    "year-to-date payslips. The body replaces the stored row, so a field that is absent or ",
+                    "null is stored as NULL (no override). An override with only one figure set is not ",
+                    "complete: it is ignored and the liability computation, or the not-assessed fallback, ",
+                    "applies."
+                ),
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/PutPensionInputsPayload" }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": { "description": "The stored overrides.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PensionInputs" } } } },
+                    "400": { "description": "Invalid profile id or tax year, unknown profile, or a negative amount.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
                 }
             }
         },

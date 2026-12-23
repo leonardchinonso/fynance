@@ -320,7 +320,7 @@ CREATE INDEX IF NOT EXISTS idx_exchange_rates_date ON exchange_rates(date);
 -- user edit is never overwritten by a later startup), and overridable through
 -- PUT /api/tax-config.
 --
--- Three `kind`s share the table because all are per-tax-year statutory scalars:
+-- Four `kind`s share the table because all are per-tax-year statutory scalars:
 --   'aea'  — the Annual Exempt Amount. Exactly one row per tax year.
 --            `rate` is NULL; `amount` is the allowance in the base currency.
 --   'rate' — a capital gains rate band on SHARES, in force over a date range
@@ -338,6 +338,11 @@ CREATE INDEX IF NOT EXISTS idx_exchange_rates_date ON exchange_rates(date);
 --            parameter key (e.g. 'personal_allowance'); `valid_from`/`valid_to`
 --            span the whole tax year; `amount` or `rate` is set according to
 --            the key. The key catalogue lives in `backend/src/liability/params.rs`.
+--   'pension': an annual allowance parameter used by the pension report
+--            (plan 33). `rate_kind` carries the parameter key (e.g.
+--            'pension_annual_allowance'); `valid_from`/`valid_to` span the
+--            whole tax year; `amount` or `rate` is set according to the key.
+--            The key catalogue lives in `backend/src/pension/params.rs`.
 --
 -- For kind='rate', `rate_kind` distinguishes the basic-rate band from the higher/additional
 -- band for the same period, since which one applies depends on how much of
@@ -345,8 +350,8 @@ CREATE INDEX IF NOT EXISTS idx_exchange_rates_date ON exchange_rates(date);
 -- .allowable_income_remaining`), which is user data and so lives elsewhere.
 CREATE TABLE IF NOT EXISTS tax_config (
     tax_year    TEXT NOT NULL,               -- 'YYYY-YY', e.g. '2024-25'
-    kind        TEXT NOT NULL,               -- 'aea' | 'rate' | 'income'
-    rate_kind   TEXT NOT NULL DEFAULT '',    -- 'basic' | 'higher' for kind='rate'; parameter key for kind='income'; '' for 'aea'
+    kind        TEXT NOT NULL,               -- 'aea' | 'rate' | 'income' | 'pension'
+    rate_kind   TEXT NOT NULL DEFAULT '',    -- 'basic' | 'higher' for kind='rate'; parameter key for kind='income' or 'pension'; '' for 'aea'
     valid_from  TEXT NOT NULL,               -- inclusive YYYY-MM-DD
     valid_to    TEXT NOT NULL,               -- inclusive YYYY-MM-DD
     amount      TEXT,                        -- Decimal string; set for kind='aea'
@@ -533,6 +538,70 @@ INSERT OR IGNORE INTO tax_config (tax_year, kind, rate_kind, valid_from, valid_t
     ('2026-27', 'income', 'class4_additional_rate', '2026-04-06', '2027-04-05', NULL, '0.02'),
     ('2026-27', 'income', 'poa_threshold', '2026-04-06', '2027-04-05', '1000', NULL),
     ('2026-27', 'income', 'poa_deducted_at_source_fraction', '2026-04-06', '2027-04-05', NULL, '0.80');
+
+-- ── pension report (plan 33) ─────────────────────────────────────────────────
+-- The user's pension income overrides: the adjusted and threshold income the
+-- taper falls back to when the liability computation cannot produce them for a
+-- year. NULL means not set, and the year then reports the taper as not
+-- assessed rather than assuming no taper. PUT /api/pension/inputs replaces the
+-- stored row, so an absent or null field clears the override.
+CREATE TABLE IF NOT EXISTS pension_inputs (
+    profile_id       TEXT NOT NULL REFERENCES profiles(id),
+    tax_year         TEXT NOT NULL,             -- 'YYYY-YY', e.g. '2024-25'
+    adjusted_income  TEXT,                      -- Decimal string, user-entered; NULL = not set
+    threshold_income TEXT,                      -- Decimal string, user-entered; NULL = not set
+    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (profile_id, tax_year)
+);
+
+-- Pension annual allowance parameters (plan 33), England, Wales and Northern
+-- Ireland. Sources: GOV.UK "Pension schemes rates"
+-- (https://www.gov.uk/government/publications/rates-and-allowances-pension-schemes/pension-schemes-rates),
+-- HMRC Pensions Taxation Manual PTM051100 and PTM057100
+-- (https://www.gov.uk/hmrc-internal-manuals/pensions-tax-manual/ptm051100),
+-- and FA 2004 s228ZA
+-- (https://www.legislation.gov.uk/ukpga/2004/12/section/228ZA).
+--
+-- The annual allowance is 40000 for 2022-23 and 60000 from 2023-24. The taper
+-- applies when threshold income exceeds 200000 and adjusted income exceeds
+-- 240000 (2022-23) or 260000 (from 2023-24): the allowance drops by 50p per
+-- pound above the limit, rounded down to whole pounds and floored at 4000
+-- (2022-23) or 10000. Neither income figure includes Gift Aid, per the
+-- statutory definitions in s228ZA(4)-(5). The lump sum allowance is 268275
+-- from 2024-25; for 2022-23 and 2023-24 the same figure is a quarter of the
+-- lifetime allowance (1073100) then in force. 2022-23 is seeded for
+-- completeness: it is a carry-forward source when 2025-26 is a displayed year.
+INSERT OR IGNORE INTO tax_config (tax_year, kind, rate_kind, valid_from, valid_to, amount, rate) VALUES
+    ('2022-23', 'pension', 'pension_annual_allowance', '2022-04-06', '2023-04-05', '40000', NULL),
+    ('2022-23', 'pension', 'pension_taper_threshold_income', '2022-04-06', '2023-04-05', '200000', NULL),
+    ('2022-23', 'pension', 'pension_taper_threshold_adjusted', '2022-04-06', '2023-04-05', '240000', NULL),
+    ('2022-23', 'pension', 'pension_taper_rate', '2022-04-06', '2023-04-05', NULL, '0.5'),
+    ('2022-23', 'pension', 'pension_taper_minimum_allowance', '2022-04-06', '2023-04-05', '4000', NULL),
+    ('2022-23', 'pension', 'pension_lump_sum_allowance', '2022-04-06', '2023-04-05', '268275', NULL),
+    ('2023-24', 'pension', 'pension_annual_allowance', '2023-04-06', '2024-04-05', '60000', NULL),
+    ('2023-24', 'pension', 'pension_taper_threshold_income', '2023-04-06', '2024-04-05', '200000', NULL),
+    ('2023-24', 'pension', 'pension_taper_threshold_adjusted', '2023-04-06', '2024-04-05', '260000', NULL),
+    ('2023-24', 'pension', 'pension_taper_rate', '2023-04-06', '2024-04-05', NULL, '0.5'),
+    ('2023-24', 'pension', 'pension_taper_minimum_allowance', '2023-04-06', '2024-04-05', '10000', NULL),
+    ('2023-24', 'pension', 'pension_lump_sum_allowance', '2023-04-06', '2024-04-05', '268275', NULL),
+    ('2024-25', 'pension', 'pension_annual_allowance', '2024-04-06', '2025-04-05', '60000', NULL),
+    ('2024-25', 'pension', 'pension_taper_threshold_income', '2024-04-06', '2025-04-05', '200000', NULL),
+    ('2024-25', 'pension', 'pension_taper_threshold_adjusted', '2024-04-06', '2025-04-05', '260000', NULL),
+    ('2024-25', 'pension', 'pension_taper_rate', '2024-04-06', '2025-04-05', NULL, '0.5'),
+    ('2024-25', 'pension', 'pension_taper_minimum_allowance', '2024-04-06', '2025-04-05', '10000', NULL),
+    ('2024-25', 'pension', 'pension_lump_sum_allowance', '2024-04-06', '2025-04-05', '268275', NULL),
+    ('2025-26', 'pension', 'pension_annual_allowance', '2025-04-06', '2026-04-05', '60000', NULL),
+    ('2025-26', 'pension', 'pension_taper_threshold_income', '2025-04-06', '2026-04-05', '200000', NULL),
+    ('2025-26', 'pension', 'pension_taper_threshold_adjusted', '2025-04-06', '2026-04-05', '260000', NULL),
+    ('2025-26', 'pension', 'pension_taper_rate', '2025-04-06', '2026-04-05', NULL, '0.5'),
+    ('2025-26', 'pension', 'pension_taper_minimum_allowance', '2025-04-06', '2026-04-05', '10000', NULL),
+    ('2025-26', 'pension', 'pension_lump_sum_allowance', '2025-04-06', '2026-04-05', '268275', NULL),
+    ('2026-27', 'pension', 'pension_annual_allowance', '2026-04-06', '2027-04-05', '60000', NULL),
+    ('2026-27', 'pension', 'pension_taper_threshold_income', '2026-04-06', '2027-04-05', '200000', NULL),
+    ('2026-27', 'pension', 'pension_taper_threshold_adjusted', '2026-04-06', '2027-04-05', '260000', NULL),
+    ('2026-27', 'pension', 'pension_taper_rate', '2026-04-06', '2027-04-05', NULL, '0.5'),
+    ('2026-27', 'pension', 'pension_taper_minimum_allowance', '2026-04-06', '2027-04-05', '10000', NULL),
+    ('2026-27', 'pension', 'pension_lump_sum_allowance', '2026-04-06', '2027-04-05', '268275', NULL);
 
 -- ── income model (plan 30) ───────────────────────────────────────────────────
 -- Per-profile income: sources (an employer or a business), one record per

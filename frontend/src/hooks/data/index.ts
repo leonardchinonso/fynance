@@ -25,3 +25,4 @@ export {
   useEarliestDataDate, useIncomeChecks, useIncomeLineTypes, useIncomeRecords, useIncomeSources,
   useTaxInputs, useTaxLiability, useTaxSummary, useVestCandidates,
 } from "./use_tax"
+export { usePensionReport, useTaxConfig } from "./use_pension"

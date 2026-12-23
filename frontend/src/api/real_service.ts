@@ -119,6 +119,10 @@ import type { PatchIncomeCheckBody } from "@/bindings/PatchIncomeCheckBody"
 import type { LineTypeInfo } from "@/bindings/LineTypeInfo"
 import type { VestCandidate } from "@/bindings/VestCandidate"
 import type { TaxYearSummary } from "@/bindings/TaxYearSummary"
+import type { PensionReport } from "@/bindings/PensionReport"
+import type { PensionInputs } from "@/bindings/PensionInputs"
+import type { PutPensionInputsPayload } from "@/bindings/PutPensionInputsPayload"
+import type { TaxConfigEntry } from "@/bindings/TaxConfigEntry"
 import type { DocumentSummary } from "@/bindings/DocumentSummary"
 import type { DocumentDeleteResult } from "@/bindings/DocumentDeleteResult"
 import type { AccountHoldingsHistory, ApiService, CgtFilters, HoldingsImportResponse, ParseOptions, ParseProgressEvent, PortfolioHistoryResponse } from "./service"
@@ -709,6 +713,26 @@ export class RealApiService implements ApiService {
     return get<TaxLiability>(`${BASE}/tax/liability/${encodeURIComponent(taxYear)}`, {
       profile_id: profileId,
     })
+  }
+
+  // ── Pension ─────────────────────────────────────────────────────────
+
+  /** Maps to `GET /api/pension/report?profile_id=`. */
+  async getPensionReport(profileId: string): Promise<PensionReport> {
+    return get<PensionReport>(`${BASE}/pension/report`, { profile_id: profileId })
+  }
+
+  /** Maps to `PUT /api/pension/inputs`; the body replaces the stored row. */
+  async putPensionInputs(body: PutPensionInputsPayload): Promise<PensionInputs> {
+    return put<PensionInputs>(`${BASE}/pension/inputs`, body)
+  }
+
+  /** Maps to `GET /api/tax-config?tax_year=`; unwraps the `entries` key. */
+  async getTaxConfig(taxYear: string): Promise<TaxConfigEntry[]> {
+    const res = await get<{ entries: TaxConfigEntry[] }>(`${BASE}/tax-config`, {
+      tax_year: taxYear,
+    })
+    return res.entries
   }
 
   // ── Investments ───────────────────────────────────────────────────

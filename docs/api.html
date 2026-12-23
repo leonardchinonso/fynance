@@ -374,6 +374,10 @@ td code { font-size: 12px; }
     <a href="#get-api-tax-summary-tax-year" class="nav-endpoint"><span class="method-badge method-get">GET</span>/tax/summary/:tax_year</a>
     <a href="#get-api-tax-liability-tax-year" class="nav-endpoint"><span class="method-badge method-get">GET</span>/tax/liability/:tax_year</a>
 
+    <div class="nav-section">Pension</div>
+    <a href="#get-api-pension-report" class="nav-endpoint"><span class="method-badge method-get">GET</span>/pension/report</a>
+    <a href="#put-api-pension-inputs" class="nav-endpoint"><span class="method-badge method-put">PUT</span>/pension/inputs</a>
+
     <a href="#changelog" class="nav-section-link" style="margin-top:16px;">Changelog</a>
   </div>
 </nav>
@@ -3725,7 +3729,7 @@ browser requests pass without a token; non-loopback requires a bearer token.</p>
     <span class="method-badge method-get">GET</span>
     <code class="endpoint-path">/api/tax-config</code>
   </div>
-  <p class="endpoint-summary">The statutory tax table: capital gains Annual Exempt Amounts and rate bands, plus the income tax and National Insurance parameters used by <a href="#get-api-tax-liability-tax-year"><code>/api/tax/liability/:tax_year</code></a>. This is the law &mdash; identical for every UK user and changed only by a Budget &mdash; which is why it is stored and served separately from <code>/api/tax-inputs</code>, the taxpayer&#39;s own situation. Seeded with HMRC-verified values on startup; an entry edited through <code>PUT</code> is never overwritten by a later restart.</p>
+  <p class="endpoint-summary">The statutory tax table: capital gains Annual Exempt Amounts and rate bands, plus the income tax and National Insurance parameters used by <a href="#get-api-tax-liability-tax-year"><code>/api/tax/liability/:tax_year</code></a> and the annual allowance parameters used by <a href="#get-api-pension-report"><code>/api/pension/report</code></a>. This is the law &mdash; identical for every UK user and changed only by a Budget &mdash; which is why it is stored and served separately from <code>/api/tax-inputs</code>, the taxpayer&#39;s own situation. Seeded with HMRC-verified values on startup; an entry edited through <code>PUT</code> is never overwritten by a later restart.</p>
   <h4>Parameters</h4>
   <table class="params-table">
     <thead><tr><th>Name</th><th>In</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
@@ -3786,7 +3790,7 @@ browser requests pass without a token; non-loopback requires a bearer token.</p>
     <span class="method-badge method-put">PUT</span>
     <code class="endpoint-path">/api/tax-config</code>
   </div>
-  <p class="endpoint-summary">Replace the entries of each family present in the payload for one tax year. There are two families: CGT (<code>aea</code> and <code>rate</code>) and income tax (<code>income</code>). A payload carrying one family leaves the other untouched, and an empty <code>entries</code> list clears the whole year. Replace rather than merge, because the entries of a family are a set that must tile the year: a partial update could leave a gap between two rate bands, and a disposal falling in that gap would have no rate to be charged at. For the same reason a payload carrying any <code>income</code> entry must carry the full set of income tax parameters (every key the liability reads); a partial set is refused with <code>tax_config_incomplete</code>, which names the missing keys, and nothing is written.</p>
+  <p class="endpoint-summary">Replace the entries of each family present in the payload for one tax year. There are two families: CGT (<code>aea</code> and <code>rate</code>) and income tax (<code>income</code>). A payload carrying one family leaves the other untouched, and an empty <code>entries</code> list clears the whole year. The <code>pension</code> entries (the annual allowance parameters <a href="#get-api-pension-report"><code>/api/pension/report</code></a> reads) are seeded law, cannot be sent through this <code>PUT</code>, and are never removed by a CGT or income payload: only an empty <code>entries</code> list clears the whole year, until the next restart reseeds it. Replace rather than merge, because the entries of a family are a set that must tile the year: a partial update could leave a gap between two rate bands, and a disposal falling in that gap would have no rate to be charged at. For the same reason a payload carrying any <code>income</code> entry must carry the full set of income tax parameters (every key the liability reads); a partial set is refused with <code>tax_config_incomplete</code>, which names the missing keys, and nothing is written.</p>
   <h4>Request Body</h4>
   <pre class="example-request"><code>{
   "tax_year": "2025-26",
@@ -4625,6 +4629,129 @@ browser requests pass without a token; non-loopback requires a bearer token.</p>
   </table>
 </section>
 
+<!-- ==================================================================== -->
+<!-- PENSION (plan 33)                                                    -->
+<!-- ==================================================================== -->
+
+<section class="endpoint" id="get-api-pension-report" data-method="GET" data-path="/api/pension/report">
+  <div class="endpoint-header">
+    <span class="method-badge method-get">GET</span>
+    <code class="endpoint-path">/api/pension/report</code>
+  </div>
+  <p class="endpoint-summary">The tapered annual allowance position for one profile. Per tax year: the standard allowance, the taper working (threshold and adjusted income, the reduction, the tapered allowance), the money into the pension accounts split into employee and employer and listed month by month, the unused allowance and the carry-forward from the previous three years; plus what is free to contribute now, the excluded transfer-ins and the pot. A complete income override at <a href="#put-api-pension-inputs"><code>PUT /api/pension/inputs</code></a> wins for the year, so the taper can be corrected for partial, wrong or year-to-date payslips; otherwise income comes from <a href="#get-api-tax-liability-tax-year"><code>/api/tax/liability/:tax_year</code></a>, but only when the year has employment or self-employment income; otherwise the year is reported <em>not assessed</em> with the reason named in a warning, never as a silent zero taper. A year without pension parameters shows nulls and a warning instead of failing the request. England, Wales and Northern Ireland rules; the excess-contribution charge is not computed. The threshold income is not adjusted for relief at source or salary sacrifice, and where a payslip carries no taxable-pay line (pay falls back to gross) net-pay contributions sit inside it.</p>
+  <h4>Parameters</h4>
+  <table class="params-table">
+    <thead><tr><th>Name</th><th>In</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>profile_id</code></td><td>query</td><td>string</td><td>Yes</td><td>The profile whose pension position to report.</td></tr>
+    </tbody>
+  </table>
+  <h4>Example Request</h4>
+  <pre class="example-request"><code>curl "http://localhost:7433/api/pension/report?profile_id=profile-a"</code></pre>
+  <h4>Example Response <span class="status-code">200</span></h4>
+  <pre class="example-response"><code>{
+  "profile_id": "profile-a",
+  "currency": "GBP",
+  "current_tax_year": "2026-27",
+  "generated_at": "2026-06-30T09:00:00",
+  "lump_sum_allowance": "268275",
+  "pot": {
+    "value": "150000",
+    "as_of": "2026-06-01",
+    "accounts": [
+      { "account_id": "pension-work", "name": "Workplace Pension", "value": "150000", "currency": "GBP" }
+    ]
+  },
+  "years": [
+    {
+      "tax_year": "2026-27",
+      "allowance": "60000",
+      "tapered_allowance": "60000",
+      "taper": { "applies": false, "threshold_income": "96000", "adjusted_income": "120000", "income_source": "liability", "reduction": "0" },
+      "input": {
+        "total": "24000",
+        "employee": "6000",
+        "employer": "18000",
+        "months": [
+          { "month": "2026-04", "amount": "8000" },
+          { "month": "2026-05", "amount": "8000" },
+          { "month": "2026-06", "amount": "8000" }
+        ]
+      },
+      "unused": "36000",
+      "carry_forward_from": [
+        { "tax_year": "2023-24", "unused": "10000" },
+        { "tax_year": "2024-25", "unused": "0" },
+        { "tax_year": "2025-26", "unused": "42000" }
+      ],
+      "carry_forward_available": "52000"
+    },
+    {
+      "tax_year": "2025-26",
+      "allowance": "60000",
+      "tapered_allowance": "60000",
+      "taper": { "applies": false, "threshold_income": "89500", "adjusted_income": "107500", "income_source": "liability", "reduction": "0" },
+      "input": { "total": "18000", "employee": "4500", "employer": "13500", "months": [ { "month": "2025-06", "amount": "18000" } ] },
+      "unused": "42000",
+      "carry_forward_from": [
+        { "tax_year": "2022-23", "unused": "25000" },
+        { "tax_year": "2023-24", "unused": "10000" },
+        { "tax_year": "2024-25", "unused": "0" }
+      ],
+      "carry_forward_available": "35000"
+    }
+  ],
+  "available_now": { "this_year_unused": "36000", "carry_forward": "52000", "total": "88000" },
+  "excluded_transfers": {
+    "total": "36000",
+    "rows": [ { "date": "2024-08-15", "amount": "36000", "note": "TRANSFER-IN from old scheme" } ]
+  },
+  "warnings": []
+}</code></pre>
+  <p>The example shows the two most recent years; the response always carries the current year first, then the three before it, newest first. <code>taper.income_source</code> says where the year&#39;s income figures came from: <code>liability</code> (the liability computation ran), <code>user</code> (the profile&#39;s overrides at <code>PUT /api/pension/inputs</code>) or <code>none</code> (not assessed: the standard allowance is shown and a warning says why, with the threshold and adjusted incomes null). A year without pension parameters has null <code>allowance</code>, <code>tapered_allowance</code> and <code>unused</code> and a warning; its carry-forward entry is null and contributes nothing. A year before the profile&#39;s first pension transaction also has null <code>unused</code> and contributes nothing: carry-forward counts a tax year only if the profile was a member of a registered scheme in or before it. The current year&#39;s <code>months</code> run from the start of the tax year to the current month with zeros filled in, so export gaps show as gaps; past years list only months with data. <code>available_now.total</code> is max(0, tapered allowance + carry-forward &#8722; input), so an over-contribution eats the carry-forward first and floors at zero, with a warning; the excess-contribution charge itself is not computed. <code>excluded_transfers</code> lists every inflow whose notes mark it as a transfer-in, oldest first, so a mis-note shows up as a wrong excluded list rather than silence. <code>pot</code> is null when the profile has no pension accounts; <code>pot.as_of</code> is the earliest balance date behind the total, so the total is never claimed fresher than its oldest account.</p>
+  <h4>Errors</h4>
+  <table class="errors-table">
+    <thead><tr><th>Status</th><th>Code</th><th>When</th></tr></thead>
+    <tbody>
+      <tr><td>400</td><td><code>missing_profile_id</code></td><td><code>profile_id</code> is absent</td></tr>
+      <tr><td>400</td><td><code>profile_not_found</code></td><td>Unknown profile</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="endpoint" id="put-api-pension-inputs" data-method="PUT" data-path="/api/pension/inputs">
+  <div class="endpoint-header">
+    <span class="method-badge method-put">PUT</span>
+    <code class="endpoint-path">/api/pension/inputs</code>
+  </div>
+  <p class="endpoint-summary">Store one profile&#39;s pension income overrides for a tax year: the user-entered adjusted and threshold income the taper uses when both figures are set. The body replaces the stored row, so a field that is absent or null is stored as NULL (no override). A complete override takes precedence over the liability computation, so the taper can be corrected for partial, wrong or year-to-date payslips. Setting only one of the two figures is not complete: it is ignored, and the liability computation (or the not-assessed fallback) applies, because the taper needs both.</p>
+  <h4>Request Body</h4>
+  <pre class="example-request"><code>{
+  "profile_id": "profile-a",
+  "tax_year": "2022-23",
+  "adjusted_income": "270000",
+  "threshold_income": "205000"
+}</code></pre>
+  <h4>Example Response <span class="status-code">200</span></h4>
+  <pre class="example-response"><code>{
+  "profile_id": "profile-a",
+  "tax_year": "2022-23",
+  "adjusted_income": "270000",
+  "threshold_income": "205000",
+  "updated_at": "2026-12-23T10:00:00Z"
+}</code></pre>
+  <h4>Errors</h4>
+  <table class="errors-table">
+    <thead><tr><th>Status</th><th>Code</th><th>When</th></tr></thead>
+    <tbody>
+      <tr><td>400</td><td><code>invalid_profile_id</code></td><td>profile_id is not a valid slug</td></tr>
+      <tr><td>400</td><td><code>invalid_tax_year</code></td><td>tax_year is not in <code>YYYY-YY</code> form</td></tr>
+      <tr><td>400</td><td><code>profile_not_found</code></td><td>No profile with that id exists</td></tr>
+      <tr><td>400</td><td><code>negative_amount</code></td><td><code>adjusted_income</code> or <code>threshold_income</code> is negative</td></tr>
+    </tbody>
+  </table>
+</section>
+
 </section>
 
 <!-- ════════════════════════════════════════════════════════════════════════ -->
@@ -4640,6 +4767,7 @@ browser requests pass without a token; non-loopback requires a bearer token.</p>
     <tr><td>2026-08-15</td><td><strong>BREAKING:</strong> Capital Gains endpoints drop <code>tax_year</code> and <code>as_at</code> in favour of <code>start_date</code>/<code>end_date</code> alone (plan 23 §0.2 decision 7.3). Added <code>disposal_groups</code> to <code>CapitalGainsResponse</code>, rolling <code>realized_events</code> up by <code>(symbol, disposal_date)</code>.</td></tr>
     <tr><td>2026-12-23</td><td>Added <code>GET /api/tax/liability/:tax_year</code>, the whole self-assessment bill for a profile. <code>/api/tax-config</code> gains <code>kind</code> <code>income</code> entries (income tax and National Insurance parameters) and <code>PUT</code> now replaces by family: a payload of CGT entries no longer deletes the year&#39;s income entries. <code>/api/tax-inputs</code> gains <code>tax_deducted_at_source</code> and <code>payments_on_account_paid</code>. Categories gain the types <code>dividend_taxable</code> and <code>dividend_non_taxable</code>.</td></tr>
     <tr><td>2026-12-23</td><td><code>/api/tax-inputs</code> gains <code>earlier_years_underpaid_in_code</code>, optional on <code>PUT</code>. <code>GET /api/tax/liability/:tax_year</code> takes it off the PAYE credited, as a negative <code>tax_paid</code> line, and no longer returns its standing warning about England, Wales and Northern Ireland rates; <code>warnings</code> is empty unless something needs attention.</td></tr>
+    <tr><td>2026-12-23</td><td>Added <code>GET /api/pension/report</code> (the tapered annual allowance position per tax year with carry-forward, what is free now, excluded transfer-ins and the pot) and <code>PUT /api/pension/inputs</code> (the profile&#39;s pension income overrides, which take precedence over the liability computation when both figures are set). <code>/api/tax-config</code> gains <code>kind</code> <code>pension</code> seed rows read by the report; the config <code>PUT</code> still accepts only <code>aea</code>, <code>rate</code> and <code>income</code> entries, and a CGT or income payload never removes the <code>pension</code> rows.</td></tr>
     <tr><td>2026-11-14</td><td><strong>BREAKING:</strong> the employment-pay endpoints are gone, replaced by the income model (plan 30): <code>/api/income-sources</code>, <code>/api/income-records</code>, <code>/api/income-checks</code>, <code>GET /api/income/line-types</code>, <code>GET /api/income/vest-candidates</code> and <code>POST /api/income-sources/:id/year-end-adjustment</code>. <code>GET /api/tax/summary/:tax_year</code> now requires <code>profile_id</code> and returns per-source employment and self-employment figures.</td></tr>
     <tr><td>2026-11-14</td><td><code>POST /api/parse</code> accepts <code>return_type.tax_documents</code> and a <code>profile_id</code> field for payslips and P60s, and returns a <code>tax_documents</code> object. New <code>POST /api/income-records/import</code> commits the reviewed drafts.</td></tr>
     <tr><td>2026-09-03</td><td>Added tax endpoints: <code>GET/PUT /api/tax-config</code> (statutory AEA and rate bands) and <code>GET/PUT /api/tax-inputs/:profile_id/:tax_year</code> (the taxpayer&#39;s own figures). <code>GET /api/investments/capital-gains</code> gains an optional <code>tax_year</code> param that adds a computed <code>tax</code> object to the response, including the pre/post-30-Oct-2024 rate split. Added <code>GET /api/investments/brought-forward-losses</code>, which derives a <em>suggested</em> (upper-bound) carried-loss figure from prior years.</td></tr>
