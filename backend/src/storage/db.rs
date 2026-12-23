@@ -25,6 +25,7 @@ use crate::model::{
     PatchCategoryPayload, PatchInvestmentEventBody, Profile, SpendingGridRow, SpendingGroupBy,
     TaxConfigEntry, TaxInputs, Transaction, TransactionPreviewRow, TransactionPreviewStatus,
 };
+use crate::pension::types::PensionInputs;
 use crate::util::dedupe::{
     NEAR_MATCH_DAYS, Occurrences, descriptions_similar, investment_key, transaction_key,
 };
@@ -5839,7 +5840,8 @@ impl Db {
     /// behind after an edit that splits or merges periods, and a disposal
     /// falling in the resulting gap would be taxed at no rate at all. Families
     /// are replaced independently (CGT: `aea` and `rate`; income tax:
-    /// `income`) so a payload carrying one never deletes the other's rows.
+    /// `income`), so a payload carrying one never deletes another's rows;
+    /// only an empty payload also clears the pension report's `pension` rows.
     pub fn put_tax_config(&self, tax_year: &str, entries: &[TaxConfigEntry]) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -5851,7 +5853,7 @@ impl Db {
         } else {
             if entries.iter().any(|e| e.kind != "income") {
                 tx.execute(
-                    "DELETE FROM tax_config WHERE tax_year = ?1 AND kind != 'income'",
+                    "DELETE FROM tax_config WHERE tax_year = ?1 AND kind IN ('aea', 'rate')",
                     params![tax_year],
                 )?;
             }
@@ -6007,6 +6009,121 @@ impl Db {
             is_upper_bound: true,
         })
     }
+
+    /// Money-into-pension transactions on the profile's pension accounts,
+    /// `start..end` inclusive, oldest first (plan 33 D2). `transactions.amount`
+    /// is TEXT, so the inflow filter (amount > 0) happens here in Rust, not in
+    /// SQL, exactly as `account_legs_for_profile` does for its legs.
+    pub fn pension_inflows_for_profile(
+        &self,
+        profile_id: &str,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Result<Vec<PensionInflow>> {
+        let start_str = start.format("%Y-%m-%dT00:00:00").to_string();
+        let end_str = end.format("%Y-%m-%dT23:59:59").to_string();
+        let mut stmt = self.conn.prepare(
+            "SELECT t.date, t.account_id, t.currency, t.amount, t.notes
+             FROM transactions t
+             JOIN accounts a ON a.id = t.account_id
+             WHERE a.type = 'pension'
+               AND t.date >= ?1 AND t.date <= ?2
+               AND EXISTS (SELECT 1 FROM json_each(a.profile_ids) j WHERE j.value = ?3)
+             ORDER BY t.date",
+        )?;
+        let rows = stmt.query_map(params![start_str, end_str, profile_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (date_str, account_id, currency, amount_str, notes) = row?;
+            let amount = parse_decimal_column(3, "transactions.amount", &amount_str)?;
+            if amount <= Decimal::ZERO {
+                continue;
+            }
+            let date = parse_transaction_datetime(&date_str)
+                .map(|dt| dt.date())
+                .ok_or_else(|| {
+                    column_error(0, format!("invalid transactions.date: {date_str:?}"))
+                })?;
+            out.push(PensionInflow {
+                date,
+                account_id,
+                currency,
+                amount,
+                notes,
+            });
+        }
+        Ok(out)
+    }
+
+    /// One profile's pension income overrides for a tax year, or None when the
+    /// year has never been given overrides (plan 33 D4).
+    pub fn get_pension_inputs(
+        &self,
+        profile_id: &str,
+        tax_year: &str,
+    ) -> Result<Option<PensionInputs>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT profile_id, tax_year, adjusted_income, threshold_income, updated_at
+                 FROM pension_inputs
+                 WHERE profile_id = ?1 AND tax_year = ?2",
+                params![profile_id, tax_year],
+                row_to_pension_inputs,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Store one profile's pension income overrides, replacing any stored row
+    /// (plan 33): the payload is the whole row, so a field that arrives null
+    /// clears that figure rather than keeping the previous one.
+    pub fn put_pension_inputs(&self, inputs: &PensionInputs) -> Result<()> {
+        let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        self.conn.execute(
+            "INSERT INTO pension_inputs (profile_id, tax_year, adjusted_income, threshold_income, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(profile_id, tax_year) DO UPDATE SET
+                 adjusted_income = excluded.adjusted_income,
+                 threshold_income = excluded.threshold_income,
+                 updated_at = excluded.updated_at",
+            params![
+                inputs.profile_id,
+                inputs.tax_year,
+                inputs.adjusted_income.map(|d| d.to_string()),
+                inputs.threshold_income.map(|d| d.to_string()),
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The earliest date of any transaction on the profile's pension
+    /// accounts, or None when there are none. Carry-forward counts a tax year
+    /// only if the profile was a member of a registered scheme in or before
+    /// it (plan 33), so the report uses this to decide which earlier years
+    /// may contribute unused allowance.
+    pub fn earliest_pension_transaction(&self, profile_id: &str) -> Result<Option<NaiveDate>> {
+        let row: Option<String> = self.conn.query_row(
+            "SELECT MIN(t.date)
+             FROM transactions t
+             JOIN accounts a ON a.id = t.account_id
+             WHERE a.type = 'pension'
+               AND EXISTS (SELECT 1 FROM json_each(a.profile_ids) j WHERE j.value = ?1)",
+            params![profile_id],
+            |row| row.get(0),
+        )?;
+        Ok(row.and_then(|s| parse_transaction_datetime(&s).map(|dt| dt.date())))
+    }
 }
 
 // ── Public data structs ───────────────────────────────────────────────────────
@@ -6034,6 +6151,18 @@ pub struct AccountStats {
     pub min_date: Option<String>,
     pub max_date: Option<String>,
     pub uncategorized: u64,
+}
+
+/// One money-into-pension transaction for the pension report (plan 33): an
+/// inflow (amount > 0) on a pension-type account of the profile, within the
+/// window. Notes come along so the caller can exclude noted transfer-ins.
+#[derive(Debug, Clone)]
+pub struct PensionInflow {
+    pub date: NaiveDate,
+    pub account_id: String,
+    pub currency: String,
+    pub amount: Decimal,
+    pub notes: Option<String>,
 }
 
 // ── Date parsing helper ───────────────────────────────────────────────────────
@@ -6125,6 +6254,22 @@ fn row_to_tax_inputs(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaxInputs> {
             &earlier_years,
         )?,
         updated_at: row.get(5)?,
+    })
+}
+
+fn row_to_pension_inputs(row: &rusqlite::Row<'_>) -> rusqlite::Result<PensionInputs> {
+    let adjusted: Option<String> = row.get(2)?;
+    let threshold: Option<String> = row.get(3)?;
+    Ok(PensionInputs {
+        profile_id: row.get(0)?,
+        tax_year: row.get(1)?,
+        adjusted_income: adjusted
+            .map(|s| parse_decimal_column(2, "pension_inputs.adjusted_income", &s))
+            .transpose()?,
+        threshold_income: threshold
+            .map(|s| parse_decimal_column(3, "pension_inputs.threshold_income", &s))
+            .transpose()?,
+        updated_at: row.get(4)?,
     })
 }
 
@@ -11171,7 +11316,16 @@ mod tax_storage_tests {
     fn putting_config_replaces_the_year_rather_than_merging() {
         let (db, _f) = test_db();
         let seeded = db.get_tax_config("2024-25").expect("seeded");
-        assert_eq!(seeded.iter().filter(|e| e.kind != "income").count(), 5);
+        let cgt_seeded = seeded
+            .iter()
+            .filter(|e| e.kind == "aea" || e.kind == "rate")
+            .count();
+        assert_eq!(cgt_seeded, 5, "one AEA row and four rate rows are seeded");
+        let pension_seeded = seeded.iter().filter(|e| e.kind == "pension").count();
+        assert_eq!(
+            pension_seeded, 6,
+            "the six pension parameters are seeded (plan 33)"
+        );
         let income_rows = seeded.iter().filter(|e| e.kind == "income").count();
         assert!(income_rows > 0, "income parameters are seeded");
 
@@ -11188,7 +11342,10 @@ mod tax_storage_tests {
         db.put_tax_config("2024-25", &replacement).expect("write");
 
         let entries = db.get_tax_config("2024-25").expect("read");
-        let cgt: Vec<_> = entries.iter().filter(|e| e.kind != "income").collect();
+        let cgt: Vec<_> = entries
+            .iter()
+            .filter(|e| e.kind == "aea" || e.kind == "rate")
+            .collect();
         assert_eq!(cgt.len(), 1, "the four seeded rows must be gone");
         assert_eq!(cgt[0].rate, Some(d("0.30")));
         assert_eq!(
@@ -11196,8 +11353,40 @@ mod tax_storage_tests {
             income_rows,
             "a CGT-only write must leave the income parameters alone"
         );
+        assert_eq!(
+            entries.iter().filter(|e| e.kind == "pension").count(),
+            pension_seeded,
+            "a CGT-only write must leave the pension parameters alone"
+        );
 
-        // An empty payload still clears the whole year.
+        // An income-only write leaves the CGT and pension rows alone too.
+        let income_seed = seeded
+            .iter()
+            .find(|e| e.kind == "income")
+            .expect("income seeded")
+            .clone();
+        db.put_tax_config("2024-25", &[income_seed]).expect("write");
+        let entries = db.get_tax_config("2024-25").expect("read");
+        assert_eq!(
+            entries.iter().filter(|e| e.kind == "income").count(),
+            1,
+            "the income family was replaced by the single seeded row"
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.kind == "aea" || e.kind == "rate")
+                .count(),
+            1,
+            "an income-only write must leave the CGT rows alone"
+        );
+        assert_eq!(
+            entries.iter().filter(|e| e.kind == "pension").count(),
+            pension_seeded,
+            "an income-only write must leave the pension parameters alone"
+        );
+
+        // An empty payload still clears the whole year, pension rows included.
         db.put_tax_config("2025-26", &[]).expect("clear");
         assert!(db.get_tax_config("2025-26").expect("read").is_empty());
 

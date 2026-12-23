@@ -16,6 +16,7 @@ pub mod income_import;
 pub mod ingestion;
 pub mod investments;
 pub mod parse;
+pub mod pension;
 pub mod profiles;
 pub mod tax;
 pub mod transactions;

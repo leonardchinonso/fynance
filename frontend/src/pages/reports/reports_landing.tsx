@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom"
-import { Receipt, FolderArchive, ArrowRight } from "lucide-react"
+import { Receipt, FolderArchive, PiggyBank, ArrowRight } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface CardOption {
@@ -24,6 +24,13 @@ const OPTIONS: CardOption[] = [
     title: "Documents",
     description:
       "Browse every uploaded source file, download or delete them, and spot orphaned imports that were never committed.",
+  },
+  {
+    to: "/reports/pension",
+    icon: <PiggyBank className="h-6 w-6" />,
+    title: "Pension",
+    description:
+      "Annual allowance, taper and carry-forward per tax year, with a real-terms forecast to retirement and through drawdown.",
   },
 ]
 

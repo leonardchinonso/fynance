@@ -280,6 +280,8 @@ pub fn build_router(db: Arc<Mutex<Db>>, loopback_only: bool) -> Router {
             "/tax-inputs/:profile_id/:tax_year",
             put(routes::tax::put_tax_inputs),
         )
+        .route("/pension/report", get(routes::pension::get_pension_report))
+        .route("/pension/inputs", put(routes::pension::put_pension_inputs))
         .route(
             "/investments/:id",
             patch(routes::investments::update_investment),

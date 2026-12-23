@@ -18,6 +18,7 @@ A personal finance tracker written in Rust with a local React web UI. Ingests ba
 | 28 | [28_type_cleanup_and_test_signoff.md](28_type_cleanup_and_test_signoff.md) | Account/holding type enum cleanup (drop `cash` account type + `savings`/`loan`/`credit` holding types, add `liability`, startup migrations, Net Savings rework) + manual test sign-off list for shipped items 10-17. |
 | 30 | [30_openai_compatible_parity.md](30_openai_compatible_parity.md) | OpenAI-compatible parse provider parity: unified mode, PDFs via the external pdf-extract tool, request knobs, streaming/progress, per-row parse robustness. Parts 1-5 implemented on `feat/openai-parity`, based on `master` (the `feat/openai-base-url` prerequisite merged as PR #138). |
 | 32 | [32_tax_liability.md](32_tax_liability.md) | UK tax liability for one profile and tax year: income tax, Class 4 NIC and CGT less tax paid, with the working shown on the Tax page and as page 1 of the PDF pack. Crew 1 (backend) on `feat/tax-year-pdf`. |
+| 33 | [33_pension_report.md](33_pension_report.md) | Pension report under Reports: annual allowance and carry-forward per tax year with the taper, what is free now, month-by-month usage, and a real-terms forecast to retirement and through drawdown. |
 
 ## Archived Plans
 
