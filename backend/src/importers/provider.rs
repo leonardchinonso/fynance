@@ -2883,7 +2883,8 @@ pub fn sanitize_schema_for_gemini(schema: &Value) -> Value {
             let mut new_map = serde_json::Map::new();
             let mut is_nullable = false;
             for (k, v) in map {
-                if k == "$schema" {
+                // Gemini's schema proto 400s on the `additionalProperties` keyword.
+                if k == "$schema" || k == "additionalProperties" {
                     continue;
                 }
                 if k == "type" {
@@ -4183,16 +4184,24 @@ mod tests {
                         "type": "object",
                         "properties": {
                             "code": { "type": ["string", "null"] }
-                        }
+                        },
+                        "additionalProperties": false
                     }
                 }
             },
-            "required": ["name"]
+            "required": ["name"],
+            "additionalProperties": false
         });
 
         let sanitized = sanitize_schema_for_gemini(&draft07_schema);
 
         assert!(sanitized.get("$schema").is_none());
+        assert!(sanitized.get("additionalProperties").is_none());
+        assert!(
+            sanitized["properties"]["items"]["items"]
+                .get("additionalProperties")
+                .is_none()
+        );
         assert_eq!(sanitized["type"], "object");
         assert_eq!(sanitized["properties"]["name"]["type"], "string");
         assert_eq!(sanitized["properties"]["name"].get("nullable"), None);
