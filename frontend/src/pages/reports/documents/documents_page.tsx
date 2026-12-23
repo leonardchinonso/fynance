@@ -62,7 +62,17 @@ import {
 } from "@/components/ui/dialog"
 import { TableSkeleton } from "@/components/skeletons"
 import { usePageSizeParam, PAGE_SIZE_OPTIONS } from "@/hooks/use_page_size"
+import { useUrlState } from "@/hooks/use_url_state"
 import { formatDate } from "@/lib/utils"
+import {
+  defaultSortDir,
+  resolveDocumentsParams,
+  serializeDocumentsParams,
+  type DocSortColumn,
+  type DocumentsParams,
+  type OrphanFilter,
+  type SortDir,
+} from "./documents_params"
 
 const COLUMNS_KEY = "fynance-doc-columns"
 
@@ -72,8 +82,7 @@ const NO_ACCOUNT = "__none__"
 // Stable empty list while the document query has no value yet.
 const NO_DOCS: DocumentSummary[] = []
 
-type DocSortColumn = "file" | "uploaded"
-type SortDir = "asc" | "desc"
+const SEARCH_DEBOUNCE_MS = 250
 
 interface Column {
   id: string
@@ -294,17 +303,48 @@ export function DocumentsPage() {
   // and forth doesn't refetch. Keyed by document id.
   const [counts] = useState<Map<string, number>>(() => new Map())
 
-  // Filters (all client-side; the list is cheap now).
-  const [orphanFilter, setOrphanFilter] = useState<"all" | "orphaned" | "linked">("all")
-  const [selectedAccounts, setSelectedAccounts] = useState<string[]>([])
-  const [search, setSearch] = useState("")
+  // Filters, sort and page live in the URL (all filtering is client-side; the list is cheap now).
+  const { get: getParam, set: setParams } = useUrlState()
+  const rawQ = getParam("q")
+  const rawAccounts = getParam("accounts")
+  const rawState = getParam("state")
+  const rawPage = getParam("page")
+  const rawSort = getParam("sort")
+  const rawDir = getParam("dir")
+  const params = useMemo(
+    () => resolveDocumentsParams({
+      q: rawQ, accounts: rawAccounts, state: rawState, page: rawPage, sort: rawSort, dir: rawDir,
+    }),
+    [rawQ, rawAccounts, rawState, rawPage, rawSort, rawDir],
+  )
+  const { state: orphanFilter, accounts: selectedAccounts, search, page, sort, dir: sortDir } = params
 
   // Table view state.
   const [visibleColumns, setVisibleColumns] = useState<Set<string>>(getStoredColumns)
-  const [pageSize, setPageSize] = usePageSizeParam("doc_limit")
-  const [page, setPage] = useState(1)
-  const [sort, setSort] = useState<DocSortColumn>("uploaded")
-  const [sortDir, setSortDir] = useState<SortDir>("desc")
+  const [pageSize, setPageSize] = usePageSizeParam("doc_limit", "page")
+
+  // The input keeps its own text and writes `q` once typing settles, replacing the
+  // history entry so a search never adds Back steps.
+  const [searchDraft, setSearchDraft] = useState(search)
+  const writtenSearch = useRef(search)
+  useEffect(() => {
+    if (search === writtenSearch.current) return
+    writtenSearch.current = search
+    setSearchDraft(search)
+  }, [search])
+  useEffect(() => {
+    if (searchDraft === writtenSearch.current) return
+    const timer = setTimeout(() => {
+      writtenSearch.current = searchDraft
+      setParams(serializeDocumentsParams({ ...params, search: searchDraft, page: 1 }))
+    }, SEARCH_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [searchDraft, params, setParams])
+
+  // Control changes push a history entry; every filter or sort change returns to page 1.
+  function updateParams(patch: Partial<DocumentsParams>) {
+    setParams(serializeDocumentsParams({ ...params, page: 1, ...patch }), { push: true })
+  }
 
   // The document pending a force-delete confirmation, plus its reference breakdown.
   const [confirm, setConfirm] = useState<{ doc: DocumentSummary; references: References } | null>(null)
@@ -369,15 +409,11 @@ export function DocumentsPage() {
   const currentPage = Math.min(page, totalPages)
   const pageRows = sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize)
 
-  // Reset to the first page whenever the working set, sort, or page size changes.
-  useEffect(() => { setPage(1) }, [orphanFilter, selectedAccounts, search, sort, sortDir, pageSize])
-
   function cycleSort(col: DocSortColumn) {
     if (sort === col) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"))
+      updateParams({ dir: sortDir === "asc" ? "desc" : "asc" })
     } else {
-      setSort(col)
-      setSortDir(col === "uploaded" ? "desc" : "asc")
+      updateParams({ sort: col, dir: defaultSortDir(col) })
     }
   }
 
@@ -394,9 +430,9 @@ export function DocumentsPage() {
   const isVisible = (colId: string) => visibleColumns.has(colId)
 
   function clearFilters() {
-    setOrphanFilter("all")
-    setSelectedAccounts([])
-    setSearch("")
+    writtenSearch.current = ""
+    setSearchDraft("")
+    updateParams({ state: "all", accounts: [], search: "" })
   }
 
   async function handleUpload(files: FileList | null) {
@@ -507,7 +543,7 @@ export function DocumentsPage() {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Select
           value={orphanFilter}
-          onValueChange={(v) => { if (v) setOrphanFilter(v as "all" | "orphaned" | "linked") }}
+          onValueChange={(v) => { if (v) updateParams({ state: v as OrphanFilter }) }}
         >
           <SelectTrigger className="h-8 w-[150px] text-sm">
             <span>
@@ -525,7 +561,7 @@ export function DocumentsPage() {
           label="Accounts"
           options={accountOptions}
           selected={selectedAccounts}
-          onChange={setSelectedAccounts}
+          onChange={(accounts) => updateParams({ accounts })}
           displayFn={accountLabel}
         />
 
@@ -541,8 +577,8 @@ export function DocumentsPage() {
           <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Search documents..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
             className="h-8 w-[200px] pl-8 text-sm"
           />
         </div>
@@ -692,7 +728,7 @@ export function DocumentsPage() {
                   size="sm"
                   className="h-7 w-7 p-0"
                   disabled={currentPage <= 1}
-                  onClick={() => setPage(currentPage - 1)}
+                  onClick={() => updateParams({ page: currentPage - 1 })}
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </Button>
@@ -701,7 +737,7 @@ export function DocumentsPage() {
                   size="sm"
                   className="h-7 w-7 p-0"
                   disabled={currentPage >= totalPages}
-                  onClick={() => setPage(currentPage + 1)}
+                  onClick={() => updateParams({ page: currentPage + 1 })}
                 >
                   <ChevronRight className="h-4 w-4" />
                 </Button>
