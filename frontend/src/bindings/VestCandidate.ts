@@ -14,7 +14,8 @@ date: string, quantity: string, price_per_share: string, currency: string,
  */
 value_gbp: string, 
 /**
- * The record's `rsu_vest_value` line the server suggests this event for.
+ * The record's `rsu_vest_value` line the server suggests this event for;
+ * absent when the event is not part of any suggestion.
  */
 line_item_id?: string, 
 /**
