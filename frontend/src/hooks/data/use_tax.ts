@@ -19,9 +19,9 @@ export function useIncomeLineTypes(): [RemoteData<LineTypeInfo[]>, () => void] {
   })
 }
 
-export function useIncomeSources(profileId: string): [RemoteData<IncomeSource[]>, () => void] {
+export function useIncomeSources(profileId: string, enabled = true): [RemoteData<IncomeSource[]>, () => void] {
   return useQuery(() => api.listIncomeSources(profileId), {
-    tag: "income-sources", hard: [profileId], soft: [],
+    tag: "income-sources", hard: [profileId], soft: [], enabled,
   })
 }
 
@@ -38,19 +38,19 @@ export function useIncomeRecords(
 }
 
 export function useIncomeChecks(
-  profileId: string, taxYear: string,
+  profileId: string, taxYear: string, enabled = true,
 ): [RemoteData<IncomeCheck[]>, () => void] {
   return useQuery(() => api.listIncomeChecks({ profileId, taxYear }), {
-    tag: "income-checks", hard: [profileId, taxYear], soft: [],
+    tag: "income-checks", hard: [profileId, taxYear], soft: [], enabled,
   })
 }
 
 /** One profile's tax-year summary. Both inputs are hard: switching shows a fresh loading state. */
 export function useTaxSummary(
-  taxYear: string, profileId: string,
+  taxYear: string, profileId: string, enabled = true,
 ): [RemoteData<TaxYearSummary>, () => void] {
   return useQuery(() => api.getTaxSummary(taxYear, profileId), {
-    tag: "tax-summary", hard: [taxYear, profileId], soft: [],
+    tag: "tax-summary", hard: [taxYear, profileId], soft: [], enabled,
   })
 }
 

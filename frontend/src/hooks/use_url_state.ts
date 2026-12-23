@@ -5,8 +5,10 @@ import { useSearchParams } from "react-router-dom"
  * Thin wrapper around useSearchParams for "many small params" pages.
  *
  * - `get(key, default)`: returns the current value or the default.
- * - `set({ k: v, ... })`: merges updates into the URL via `replace`. Empty
- *   strings and `null` delete the param so the URL stays tidy.
+ * - `set({ k: v, ... }, opts?)`: merges updates into the URL via `replace`, or
+ *   a new history entry with `{ push: true }` (use for user-chosen controls so
+ *   Back walks through them). Empty strings and `null` delete the param so the
+ *   URL stays tidy.
  *
  * Reads are cheap (just a map lookup); the writer is memoized so callers
  * can put it in effect/callback dep arrays without churning.
@@ -20,7 +22,10 @@ export function useUrlState() {
   )
 
   const set = useCallback(
-    (updates: Record<string, string | null | undefined>) => {
+    (
+      updates: Record<string, string | null | undefined>,
+      opts?: { push?: boolean }
+    ) => {
       setSp(
         (prev) => {
           const next = new URLSearchParams(prev)
@@ -30,7 +35,7 @@ export function useUrlState() {
           }
           return next
         },
-        { replace: true }
+        { replace: !opts?.push }
       )
     },
     [setSp]

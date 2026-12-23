@@ -6,9 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { ApiError } from "@/api/real_service"
 import { useProfiles } from "@/context/profile_context"
-import { useUrlFilters } from "@/hooks/use_url_filters"
 import type { CgtFilters } from "@/api/service"
-import { previousUkTaxYearForDate, periodSlug } from "@/api/cgt_filter_params"
+import { periodSlug } from "@/api/cgt_filter_params"
 import { api } from "@/api/client"
 import { useCapitalGains } from "@/hooks/data/use_capital_gains"
 import { CgtFilterBar } from "./cgt_filter_bar"
@@ -65,7 +64,6 @@ export function CgtReportPage() {
   const navigate = useNavigate()
   const { profilesData } = useProfiles()
   const profiles = profilesData.status === "succeeded" ? profilesData.value : []
-  const { profileId: activeProfileId } = useUrlFilters()
   const { state, error: generateError, generate } = useCapitalGains()
   const [reports, setReports] = useState<StoredCgtReport[]>(() => listStoredReports())
   // Set when the backend reports `missing_exchange_rates`. Holds the pairs to collect plus the
@@ -76,17 +74,6 @@ export function CgtReportPage() {
     filters: CgtFilters
     band: CgtBandSelection | null
   } | null>(null)
-
-  const defaultFilters = useMemo<CgtFilters>(() => {
-    const preselected =
-      activeProfileId && profiles.some((p) => p.id === activeProfileId)
-        ? activeProfileId
-        : (profiles[0]?.id ?? "")
-    return {
-      period: { kind: "tax-year", taxYear: previousUkTaxYearForDate(new Date()) },
-      profileId: preselected,
-    }
-  }, [activeProfileId, profiles])
 
   const stored = reportId ? getStoredReport(reportId) : undefined
 
@@ -185,7 +172,6 @@ export function CgtReportPage() {
           {profilesData.status === "succeeded" ? (
             <CgtFilterBar
               profiles={profiles}
-              initial={defaultFilters}
               loading={state.status === "loading" || state.status === "reloading"}
               onGenerate={handleGenerate}
             />

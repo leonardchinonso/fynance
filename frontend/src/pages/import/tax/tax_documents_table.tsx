@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react"
+import { Fragment } from "react"
 import { AlertTriangle, ChevronRight } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -14,6 +14,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { SourceChips, type SourceDocMeta } from "@/components/source_chips"
 import { cn, formatDate } from "@/lib/utils"
+import { useUrlState } from "@/hooks/use_url_state"
 import type { IncomeLineType } from "@/bindings/IncomeLineType"
 import type { TaxDocumentDraft } from "@/bindings/TaxDocumentDraft"
 import type { TaxDocumentPreviewRow } from "@/bindings/TaxDocumentPreviewRow"
@@ -28,6 +29,7 @@ import {
   takenTransactionIds,
   taxYearMismatchWarning,
 } from "./tax_drafts"
+import { parseOpenRows, serializeOpenRows } from "./tax_rows_params"
 
 const AMOUNT_COLUMNS: Array<{ code: IncomeLineType; header: string }> = [
   { code: "gross_pay", header: "Gross pay" },
@@ -71,14 +73,14 @@ export function TaxDocumentsTable({
   docs,
   disabled,
 }: Props) {
-  const [expanded, setExpanded] = useState<Set<number>>(new Set())
-  const toggleExpanded = (index: number) =>
-    setExpanded((prev) => {
-      const next = new Set(prev)
-      if (next.has(index)) next.delete(index)
-      else next.add(index)
-      return next
-    })
+  const { get, set } = useUrlState()
+  const expanded = parseOpenRows(get("open"), new Set(rows.map((r) => r.index)))
+  const toggleExpanded = (index: number) => {
+    const next = new Set(expanded)
+    if (next.has(index)) next.delete(index)
+    else next.add(index)
+    set({ open: serializeOpenRows(next) })
+  }
 
   return (
     <div className="overflow-x-auto rounded-lg border">

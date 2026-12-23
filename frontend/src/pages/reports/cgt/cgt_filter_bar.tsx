@@ -6,18 +6,22 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Calendar } from "@/components/ui/calendar"
 import type { Profile } from "@/types"
 import type { CgtFilters, CgtPeriod } from "@/api/service"
-import { ukTaxYearToDates } from "@/api/cgt_filter_params"
+import { useUrlFilters } from "@/hooks/use_url_filters"
+import { useUrlState } from "@/hooks/use_url_state"
 import type { CgtBandSelection } from "./band_headroom"
+import {
+  AS_AT,
+  CUSTOM_RANGE,
+  cgtPeriodParams,
+  parseCgtPeriod,
+  periodForPreset,
+  presetOfPeriod,
+} from "./cgt_url_params"
 
 const TAX_YEAR_PRESETS = ["2025-26", "2024-25", "2023-24", "2022-23", "2021-22"] as const
-type PresetValue =
-  | (typeof TAX_YEAR_PRESETS)[number]
-  | "custom-range"
-  | "as-at"
 
 interface CgtFilterBarProps {
   profiles: Profile[]
-  initial: CgtFilters
   loading: boolean
   /**
    * `bandSelection` is `null` when the user never touched the band control, so
@@ -29,27 +33,33 @@ interface CgtFilterBarProps {
 
 export type { CgtBandSelection }
 
-export function CgtFilterBar({ profiles, initial, loading, onGenerate }: CgtFilterBarProps) {
-  const [preset, setPreset] = useState<PresetValue>(initialPreset(initial.period))
-  const [startDate, setStartDate] = useState(initialStart(initial.period))
-  const [endDate, setEndDate] = useState(initialEnd(initial.period))
-  const [profileId, setProfileId] = useState(initial.profileId)
-  // The band selector. Converted into `allowable_income_remaining` on the
-  // request rather than being a display flag: the server computes the tax, so
-  // this changes what is asked for, not how the answer is drawn.
+export function CgtFilterBar({ profiles, loading, onGenerate }: CgtFilterBarProps) {
+  const { get, set } = useUrlState()
+  const { profileId: urlProfileId, setProfileId: setUrlProfileId } = useUrlFilters()
+
+  // Period and profile live in the URL (`period`, `start`, `end`, `profile`).
+  // `band` stays in component state: it is a write-through input, converted into
+  // `allowable_income_remaining` on the request, so its persisted form is the
+  // stored tax input and a link or a Back must not be able to set it.
   //
   // `null` means the user has not touched it on this visit. The control still
   // *shows* the higher-rate position, because one of the two has to be drawn,
-  // but showing a default is not the user asking for it — so an untouched
+  // but showing a default is not the user asking for it, so an untouched
   // selector sends nothing and the stored figure survives.
   const [band, setBand] = useState<CgtBandSelection | null>(null)
-
-  const period: CgtPeriod = buildPeriod(preset, startDate, endDate)
+  const period = parseCgtPeriod(get)
+  const preset = presetOfPeriod(period)
+  const profileId =
+    urlProfileId && profiles.some((p) => p.id === urlProfileId)
+      ? urlProfileId
+      : (profiles[0]?.id ?? "")
   const canGenerate = !loading && profileId !== ""
+
+  const setPeriod = (next: CgtPeriod) => set(cgtPeriodParams(next), { push: true })
 
   return (
     <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-      <Select value={preset} onValueChange={(v) => onPresetChange(v as PresetValue)}>
+      <Select value={preset} onValueChange={(v) => v && setPeriod(periodForPreset(v, period))}>
         <SelectTrigger className="w-[200px]">
           <span>{labelFor(preset)}</span>
         </SelectTrigger>
@@ -58,24 +68,31 @@ export function CgtFilterBar({ profiles, initial, loading, onGenerate }: CgtFilt
             <SelectItem key={ty} value={ty}>{`${ty} Tax Year`}</SelectItem>
           ))}
           <div className="my-1 border-t border-border" />
-          <SelectItem value="custom-range">Custom range</SelectItem>
-          <SelectItem value="as-at">As at a date</SelectItem>
+          <SelectItem value={CUSTOM_RANGE}>Custom range</SelectItem>
+          <SelectItem value={AS_AT}>As at a date</SelectItem>
         </SelectContent>
       </Select>
 
-      {(preset === "custom-range" || preset === "as-at") && (
+      {period.kind === "range" && (
         <div className="flex items-center gap-1 text-sm text-muted-foreground">
-          {preset === "custom-range" && (
-            <>
-              <DatePicker value={startDate} onChange={setStartDate} />
-              <span>to</span>
-            </>
-          )}
-          <DatePicker value={endDate} onChange={setEndDate} />
+          <DatePicker
+            value={period.startDate}
+            onChange={(startDate) => setPeriod({ ...period, startDate })}
+          />
+          <span>to</span>
+          <DatePicker
+            value={period.endDate}
+            onChange={(endDate) => setPeriod({ ...period, endDate })}
+          />
+        </div>
+      )}
+      {period.kind === "as-at" && (
+        <div className="flex items-center gap-1 text-sm text-muted-foreground">
+          <DatePicker value={period.asAt} onChange={(asAt) => setPeriod({ ...period, asAt })} />
         </div>
       )}
 
-      <Select value={profileId} onValueChange={(v) => v && setProfileId(v)}>
+      <Select value={profileId} onValueChange={(v) => v && setUrlProfileId(v)}>
         <SelectTrigger className="w-[160px]">
           <span className="truncate">
             {profiles.find((p) => p.id === profileId)?.name ?? "Select profile"}
@@ -122,15 +139,6 @@ export function CgtFilterBar({ profiles, initial, loading, onGenerate }: CgtFilt
       </Button>
     </div>
   )
-
-  function onPresetChange(next: PresetValue) {
-    setPreset(next)
-    if (next !== "custom-range" && next !== "as-at") {
-      const [s, e] = ukTaxYearToDates(next)
-      setStartDate(s)
-      setEndDate(e)
-    }
-  }
 }
 
 function DatePicker({ value, onChange }: { value: string; onChange: (s: string) => void }) {
@@ -158,35 +166,8 @@ function DatePicker({ value, onChange }: { value: string; onChange: (s: string) 
   )
 }
 
-function buildPeriod(preset: PresetValue, startDate: string, endDate: string): CgtPeriod {
-  if (preset === "custom-range") return { kind: "range", startDate, endDate }
-  if (preset === "as-at") return { kind: "as-at", asAt: endDate }
-  return { kind: "tax-year", taxYear: preset }
-}
-
-function initialPreset(period: CgtPeriod): PresetValue {
-  if (period.kind === "tax-year") {
-    const known = TAX_YEAR_PRESETS.find((p) => p === period.taxYear)
-    return (known ?? "custom-range") as PresetValue
-  }
-  if (period.kind === "range") return "custom-range"
-  return "as-at"
-}
-
-function initialStart(period: CgtPeriod): string {
-  if (period.kind === "range") return period.startDate
-  if (period.kind === "tax-year") return ukTaxYearToDates(period.taxYear)[0]
-  return ""
-}
-
-function initialEnd(period: CgtPeriod): string {
-  if (period.kind === "range") return period.endDate
-  if (period.kind === "tax-year") return ukTaxYearToDates(period.taxYear)[1]
-  return period.asAt
-}
-
-function labelFor(preset: PresetValue): string {
-  if (preset === "custom-range") return "Custom range"
-  if (preset === "as-at") return "As at a date"
+function labelFor(preset: string): string {
+  if (preset === CUSTOM_RANGE) return "Custom range"
+  if (preset === AS_AT) return "As at a date"
   return `${preset} Tax Year`
 }

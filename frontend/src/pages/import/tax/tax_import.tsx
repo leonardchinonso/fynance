@@ -17,6 +17,7 @@ import {
 import { ReloadingOverlay } from "@/components/reloading_overlay"
 import { extractErrorMessage } from "@/lib/error_message"
 import { useRecentImports } from "@/hooks/use_recent_imports"
+import { useUrlFilters } from "@/hooks/use_url_filters"
 import { FileUpload } from "../file_upload"
 import { RecentImportsList } from "../recent_imports_list"
 import { ParseProgressController, type ParseProgressUi } from "../parse_progress"
@@ -42,9 +43,9 @@ export function TaxImport() {
   const doneParam = searchParams.get("done") === "1"
   // The navbar profile; also the profile the done screen links back to.
   const profileParam = searchParams.get("profile")
+  const { setProfileId } = useUrlFilters()
 
   const [profiles, setProfiles] = useState<Profile[] | null>(null)
-  const [profileId, setProfileId] = useState<string | null>(null)
   const [files, setFiles] = useState<File[]>([])
   const [hint, setHint] = useState<string | null>(null)
   const [parsing, setParsing] = useState(false)
@@ -56,12 +57,7 @@ export function TaxImport() {
   useEffect(() => {
     api
       .getProfiles()
-      .then((all) => {
-        setProfiles(all)
-        // One profile: pre-fill it. Several: pre-select the navbar profile when it is one of them, else ask.
-        if (all.length === 1) setProfileId(all[0].id)
-        else if (profileParam && all.some((p) => p.id === profileParam)) setProfileId(profileParam)
-      })
+      .then(setProfiles)
       .catch(() => setProfiles([]))
   }, [])
 
@@ -71,7 +67,9 @@ export function TaxImport() {
     doneParam ? "done" : entry && taxResult ? "preview" : "setup"
 
   const options = profiles ?? []
-  const selected = options.find((p) => p.id === profileId) ?? null
+  // One profile: pre-filled. Several: the `?profile=` one when it is among them, else the user is asked.
+  const selected =
+    options.length === 1 ? options[0] : (options.find((p) => p.id === profileParam) ?? null)
 
   async function handleSubmit() {
     if (!selected || files.length === 0) return
@@ -147,8 +145,8 @@ export function TaxImport() {
                   <div className="space-y-1.5">
                     <p className="text-sm font-medium">Whose documents are these?</p>
                     <Select
-                      value={profileId ?? ""}
-                      onValueChange={(v) => setProfileId(v)}
+                      value={selected?.id ?? ""}
+                      onValueChange={(v) => v && setProfileId(v)}
                       items={Object.fromEntries(options.map((p) => [p.id, p.name]))}
                       disabled={parsing}
                     >
