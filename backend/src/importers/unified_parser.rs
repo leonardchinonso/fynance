@@ -340,16 +340,26 @@ fn build_unified_tool_schema() -> Value {
     {
         props.insert("source_file".to_string(), source_file_prop.clone());
     }
+    // The injected property joins `required`: serde_json serialises keys
+    // alphabetically, and Claude 5.5 can silently skip an optional property
+    // that precedes a required one.
+    for item in [&mut holdings_item, &mut investments_item] {
+        if let Some(req) = item.get_mut("required").and_then(|r| r.as_array_mut()) {
+            req.push(json!("source_file"));
+        }
+    }
 
     json!({
         "type": "object",
         "required": ["transactions", "holdings", "investments"],
+        "additionalProperties": false,
         "properties": {
             "transactions": {
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "required": ["date", "description", "amount", "currency", "row_confidence"],
+                    "required": ["date", "description", "amount", "currency", "category_id", "category_confidence", "row_confidence", "merchant", "notes", "source_file"],
+                    "additionalProperties": false,
                     "properties": {
                         "date": { "type": "string" },
                         "description": { "type": "string" },
@@ -357,7 +367,7 @@ fn build_unified_tool_schema() -> Value {
                         "currency": { "type": "string" },
                         "category_id": { "type": ["string", "null"] },
                         "category_confidence": { "type": ["number", "null"] },
-                        "row_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                        "row_confidence": { "type": "number" },
                         "merchant": { "type": ["string", "null"] },
                         "notes": { "type": ["string", "null"] },
                         "source_file": source_file_prop
@@ -1540,5 +1550,108 @@ mod tests {
         let prompt = build_unified_prompt(&make_hints(true, false, false), &ctx);
         assert!(prompt.contains("Samuel Iwebach"));
         assert!(!prompt.contains("{{"));
+    }
+
+    // ── Strict-schema compliance ─────────────────────────────────────────────
+
+    /// Claude 5.5 generation models compile strict tool schemas server-side and
+    /// answer anything they cannot compile with a 400. The per-request limits
+    /// ("Structured outputs on Claude 5.5 and earlier": 16 union-typed
+    /// parameters, 20 strict tools) are counted here: every parse request
+    /// carries exactly one of these schemas.
+    #[test]
+    fn all_tool_schemas_are_strict_compliant() {
+        const MAX_UNIONS: usize = 16;
+        let schemas = [
+            (
+                "transactions",
+                super::super::llm_parser::build_tool_schema(),
+            ),
+            (
+                "holdings",
+                super::super::holdings_parser::build_holdings_tool_schema(),
+            ),
+            (
+                "investments",
+                super::super::investments_parser::build_investments_tool_schema(),
+            ),
+            (
+                "periodic_holdings",
+                super::super::periodic_holdings_parser::build_periodic_holdings_tool_schema(),
+            ),
+            ("unified", build_unified_tool_schema()),
+        ];
+        for (name, schema) in &schemas {
+            let mut unions = 0usize;
+            check_strict_schema(name, schema, &mut unions);
+            assert!(
+                unions <= MAX_UNIONS,
+                "{name}: {unions} union-typed parameters, limit {MAX_UNIONS}"
+            );
+        }
+    }
+
+    fn check_strict_schema(path: &str, schema: &Value, unions: &mut usize) {
+        // A type array such as ["string", "null"] is a union-typed parameter
+        // and counts toward the limit.
+        if let Some(types) = schema.get("type").and_then(|t| t.as_array()) {
+            if types.iter().any(|t| t == "null") {
+                *unions += 1;
+            }
+        }
+        let Some(obj) = schema.as_object() else {
+            return;
+        };
+        // Keywords the strict grammar rejects with a 400; the confidence
+        // ranges live in the description text and the pipeline validates them.
+        for banned in [
+            "minimum",
+            "maximum",
+            "multipleOf",
+            "oneOf",
+            "not",
+            "nullable",
+            "maxItems",
+            "minItems",
+        ] {
+            assert!(
+                obj.get(banned).is_none(),
+                "{path}: strict schemas reject '{banned}'"
+            );
+        }
+        match obj.get("type").and_then(|t| t.as_str()) {
+            Some("object") => {
+                assert_eq!(
+                    obj.get("additionalProperties"),
+                    Some(&json!(false)),
+                    "{path}: strict objects need additionalProperties: false"
+                );
+                let required: Vec<&str> = obj
+                    .get("required")
+                    .and_then(|r| r.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                    .unwrap_or_default();
+                if let Some(props) = obj.get("properties").and_then(|p| p.as_object()) {
+                    for (key, value) in props {
+                        // serde_json serialises keys alphabetically, so an
+                        // optional property can precede a required one, and
+                        // Claude 5.5 can then silently skip it. Every
+                        // property must be required; null covers "absent".
+                        assert!(
+                            required.contains(&key.as_str()),
+                            "{path}.{key}: optional property; strict schemas on \
+                             Claude 5.5 require every property to be required"
+                        );
+                        check_strict_schema(&format!("{path}.{key}"), value, unions);
+                    }
+                }
+            }
+            Some("array") => {
+                if let Some(items) = obj.get("items") {
+                    check_strict_schema(&format!("{path}[]"), items, unions);
+                }
+            }
+            _ => {}
+        }
     }
 }

@@ -152,10 +152,14 @@ impl StatementParser for LlmStatementParser {
 
 // ── Tool schema (hand-written JSON Schema) ────────────────────────────────────
 
+// Strict-tool schema shape: every property required (null where a value may
+// be absent), additionalProperties false, no numeric constraints. The
+// compliance test in unified_parser.rs enforces the Claude 5.5 limits.
 pub(crate) fn build_tool_schema() -> Value {
     json!({
         "type": "object",
         "required": ["detected_bank", "detection_confidence", "rows"],
+        "additionalProperties": false,
         "properties": {
             "detected_bank": {
                 "type": "string",
@@ -164,8 +168,6 @@ pub(crate) fn build_tool_schema() -> Value {
             },
             "detection_confidence": {
                 "type": "number",
-                "minimum": 0.0,
-                "maximum": 1.0,
                 "description": "Confidence [0.0–1.0] that this file is a valid bank statement and that the bank was correctly identified."
             },
             "rows": {
@@ -173,7 +175,8 @@ pub(crate) fn build_tool_schema() -> Value {
                 "description": "One element per transaction row. Skip header, metadata, and summary/total lines.",
                 "items": {
                     "type": "object",
-                    "required": ["date", "description", "amount", "currency", "row_confidence"],
+                    "required": ["date", "description", "amount", "currency", "fitid", "category", "merchant", "counterparty", "transaction_type", "balance_after", "notes", "reference", "row_confidence"],
+                    "additionalProperties": false,
                     "properties": {
                         "date": {
                             "type": "string",
@@ -225,8 +228,6 @@ pub(crate) fn build_tool_schema() -> Value {
                         },
                         "row_confidence": {
                             "type": "number",
-                            "minimum": 0.0,
-                            "maximum": 1.0,
                             "description": "Confidence [0.0–1.0] that this row was correctly parsed as a transaction."
                         }
                     }

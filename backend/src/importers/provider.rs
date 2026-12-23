@@ -37,7 +37,8 @@ pub struct ProviderCallResult {
     pub usage: TokenUsage,
     pub model: String,
     pub duration_ms: u64,
-    /// `"max_tokens"` here means the tool input is truncated.
+    /// `"max_tokens"` here means the response was cut off: the tool input
+    /// mid-JSON, or the output budget exhausted before or during the tool call.
     pub stop_reason: Option<String>,
     /// Human-readable notes about degraded input that did not fail the call
     /// (a PDF page the extract tool could not read). Routed into the parse
@@ -501,14 +502,28 @@ impl SseAccumulator {
                     .map(|n| n == expected_tool)
                     .unwrap_or(false)
             })
-            .map(|(_, json_str)| json_str)
-            .ok_or_else(|| ProviderError::NoToolUse {
-                tool_name: expected_tool.to_string(),
-            })?;
+            .map(|(_, json_str)| json_str);
 
-        // A max_tokens stop reason means the tool input was cut off mid-JSON,
-        // so the parse failure is a truncation, not a garbled model reply.
+        // With `tool_choice: auto` the model can answer in text instead of
+        // calling the tool. A max_tokens stop with no tool block means the
+        // output budget ran out before or during the call (adaptive thinking
+        // counts against it), which is a truncation, not a refusal.
         let stop_reason = self.stop_reason.clone();
+        let Some(tool_json) = tool_json else {
+            return Err(if stop_reason.as_deref() == Some("max_tokens") {
+                ProviderError::Truncated {
+                    output_tokens: self.output_tokens,
+                }
+            } else {
+                ProviderError::NoToolUse {
+                    tool_name: expected_tool.to_string(),
+                }
+            });
+        };
+
+        // A max_tokens stop reason on a present tool block means the tool
+        // input was cut off mid-JSON, so the parse failure is a truncation,
+        // not a garbled model reply.
         let output_tokens = self.output_tokens;
         let value: serde_json::Value = serde_json::from_str(&tool_json).map_err(|e| {
             if stop_reason.as_deref() == Some("max_tokens") {
@@ -646,6 +661,42 @@ impl AnthropicProvider {
         extra_headers: &[(&str, &str)],
         tool_name: &str,
     ) -> Result<ProviderCallResult, ProviderError> {
+        self.post_messages_streaming_at(ANTHROPIC_MESSAGES_URL, body, extra_headers, tool_name)
+            .await
+    }
+
+    /// With `tool_choice: auto` the model can answer in plain text instead of
+    /// calling the tool. That is worth exactly one retry; every other error is
+    /// final here (rate limits and auth rejections are the fallback provider's
+    /// job, and a 400 means the request shape is wrong, not unlucky).
+    async fn post_messages_streaming_at(
+        &self,
+        url: &str,
+        body: &Value,
+        extra_headers: &[(&str, &str)],
+        tool_name: &str,
+    ) -> Result<ProviderCallResult, ProviderError> {
+        match self
+            .post_messages_once(url, body, extra_headers, tool_name)
+            .await
+        {
+            Err(ProviderError::NoToolUse { .. }) => {
+                tracing::warn!(tool_name, "reply carried no tool call; retrying once");
+                self.post_messages_once(url, body, extra_headers, tool_name)
+                    .await
+            }
+            result => result,
+        }
+    }
+
+    /// One attempt: POST, stream the SSE body, extract the expected tool call.
+    async fn post_messages_once(
+        &self,
+        url: &str,
+        body: &Value,
+        extra_headers: &[(&str, &str)],
+        tool_name: &str,
+    ) -> Result<ProviderCallResult, ProviderError> {
         let mut body = body.clone();
         {
             let obj = body
@@ -675,7 +726,7 @@ impl AnthropicProvider {
 
         let mut req = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(url)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json");
         match &self.auth {
@@ -802,6 +853,25 @@ impl AnthropicProvider {
     }
 }
 
+const ANTHROPIC_MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
+
+/// The tool definition and choice pair every Anthropic parse request carries.
+/// Claude 5.5 rejects a forced `tool_choice` (a 400 on every request), so the
+/// call asks for `auto` with a `strict` tool; `post_messages_streaming`
+/// retries once when the model answers in text instead of calling it.
+fn anthropic_tools(tool_name: &str, tool_schema: &Value) -> Value {
+    json!([{
+        "name": tool_name,
+        "description": format!("Extract structured data using the {tool_name} tool."),
+        "input_schema": tool_schema,
+        "strict": true
+    }])
+}
+
+fn anthropic_tool_choice() -> Value {
+    json!({ "type": "auto" })
+}
+
 #[async_trait]
 impl LlmProvider for AnthropicProvider {
     async fn chat_with_tools(
@@ -819,12 +889,8 @@ impl LlmProvider for AnthropicProvider {
             "model": model,
             "max_tokens": MAX_TOKENS_TEXT,
             "system": system_prompt,
-            "tools": [{
-                "name": tool_name,
-                "description": format!("Extract structured data using the {} tool.", tool_name),
-                "input_schema": tool_schema
-            }],
-            "tool_choice": { "type": "tool", "name": tool_name },
+            "tools": anthropic_tools(tool_name, &tool_schema),
+            "tool_choice": anthropic_tool_choice(),
             "messages": [{ "role": "user", "content": user_message }]
         });
 
@@ -855,12 +921,8 @@ impl LlmProvider for AnthropicProvider {
             "model": model,
             "max_tokens": MAX_TOKENS_DOCUMENTS,
             "system": system_prompt,
-            "tools": [{
-                "name": tool_name,
-                "description": format!("Extract structured data using the {} tool.", tool_name),
-                "input_schema": tool_schema
-            }],
-            "tool_choice": { "type": "tool", "name": tool_name },
+            "tools": anthropic_tools(tool_name, &tool_schema),
+            "tool_choice": anthropic_tool_choice(),
             "messages": [{
                 "role": "user",
                 "content": [
@@ -932,12 +994,8 @@ impl LlmProvider for AnthropicProvider {
             "model": model,
             "max_tokens": MAX_TOKENS_DOCUMENTS,
             "system": system_prompt,
-            "tools": [{
-                "name": tool_name,
-                "description": format!("Extract structured data using the {} tool.", tool_name),
-                "input_schema": tool_schema
-            }],
-            "tool_choice": { "type": "tool", "name": tool_name },
+            "tools": anthropic_tools(tool_name, &tool_schema),
+            "tool_choice": anthropic_tool_choice(),
             "messages": [{ "role": "user", "content": content }]
         });
 
@@ -3992,6 +4050,97 @@ mod tests {
     }
 
     #[test]
+    fn test_sse_accumulator_skips_thinking_blocks() {
+        // Claude 5.5 thinks by default: thinking and text blocks arrive
+        // before the tool_use block and must not leak into the input.
+        let events = vec![
+            json!({"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":700}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Reading the statement rows first."}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Here is the extraction:"}}),
+            json!({"type":"content_block_stop","index":1}),
+            json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu_1","name":"extract_unified","input":{}}}),
+            json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"transactions\":[]"}}),
+            json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":",\"holdings\":[],\"investments\":[]}"}}),
+            json!({"type":"content_block_stop","index":2}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":120}}),
+            json!({"type":"message_stop"}),
+        ];
+
+        let mut acc = SseAccumulator::new();
+        for event in &events {
+            acc.handle_event(event);
+        }
+        let result = acc.into_result("extract_unified").unwrap();
+        assert_eq!(
+            result.value,
+            json!({"transactions":[],"holdings":[],"investments":[]})
+        );
+        // Thinking tokens are billed as output; the usage still passes through.
+        assert_eq!(result.usage.output_tokens, 120);
+    }
+
+    #[test]
+    fn test_sse_accumulator_text_only_reply_is_no_tool_use() {
+        // With tool_choice auto the model may answer in text instead of
+        // calling the tool; that is a missing call, not a garbled one.
+        let events = vec![
+            json!({"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":700}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I could not read this file."}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":30}}),
+            json!({"type":"message_stop"}),
+        ];
+        let mut acc = SseAccumulator::new();
+        for event in &events {
+            acc.handle_event(event);
+        }
+        let err = acc.into_result("extract_unified").unwrap_err();
+        assert!(matches!(err, ProviderError::NoToolUse { .. }), "got: {err}");
+    }
+
+    #[test]
+    fn test_sse_accumulator_no_tool_call_at_max_tokens_is_truncated() {
+        // Adaptive thinking counts against the output budget: a max_tokens
+        // stop with no tool block is a truncation, not a refusal.
+        let events = vec![
+            json!({"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":700}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"working"}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":16384}}),
+            json!({"type":"message_stop"}),
+        ];
+        let mut acc = SseAccumulator::new();
+        for event in &events {
+            acc.handle_event(event);
+        }
+        let err = acc.into_result("extract_unified").unwrap_err();
+        match err {
+            ProviderError::Truncated { output_tokens } => assert_eq!(output_tokens, 16384),
+            other => panic!("expected Truncated, got {other}"),
+        }
+    }
+
+    #[test]
+    fn test_anthropic_tool_request_shape_is_strict_auto() {
+        let schema = json!({"type": "object", "properties": {"a": {"type": "string"}}});
+        assert_eq!(
+            anthropic_tools("extract_unified", &schema),
+            json!([{
+                "name": "extract_unified",
+                "description": "Extract structured data using the extract_unified tool.",
+                "input_schema": schema,
+                "strict": true
+            }])
+        );
+        // Claude 5.5 answers a forced tool_choice with a 400 on every request.
+        assert_eq!(anthropic_tool_choice(), json!({"type": "auto"}));
+    }
+
+    #[test]
     fn test_provider_error_display() {
         let err = ProviderError::Timeout("connection timed out".to_string());
         assert_eq!(err.to_string(), "upstream timeout: connection timed out");
@@ -5080,6 +5229,143 @@ mod tests {
 
     fn stream_openai(provider: &OpenAIProvider) -> Result<ProviderCallResult, ProviderError> {
         call_extract_unified_result(provider)
+    }
+
+    /// SSE fake that answers one request per entry in `replies`, each with its
+    /// own chunked body. The handle returns the raw request of every attempt.
+    fn serve_sse_replies(
+        replies: Vec<Vec<Vec<u8>>>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut raws = Vec::new();
+            for chunks in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !http_request_complete(&raw) {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                raws.push(String::from_utf8_lossy(&raw).into_owned());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                       Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                );
+                for chunk in &chunks {
+                    let frame = format!("{:X}\r\n", chunk.len());
+                    let _ = stream
+                        .write_all(frame.as_bytes())
+                        .and_then(|()| stream.write_all(chunk))
+                        .and_then(|()| stream.write_all(b"\r\n"))
+                        .and_then(|()| stream.flush());
+                }
+                let _ = stream.write_all(b"0\r\n\r\n");
+                let _ = stream.flush();
+            }
+            raws
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn text_only_sse_reply() -> Vec<Vec<u8>> {
+        vec![
+            sse_chunk(
+                json!({"type":"message_start","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":10}}}),
+            ),
+            sse_chunk(
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            ),
+            sse_chunk(
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Here is a summary of the statement:"}}),
+            ),
+            sse_chunk(json!({"type":"content_block_stop","index":0})),
+            sse_chunk(
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":25}}),
+            ),
+            sse_chunk(json!({"type":"message_stop"})),
+        ]
+    }
+
+    #[test]
+    fn test_missing_tool_call_is_retried_once() {
+        // First reply: text only, no tool call (tool_choice auto permits it).
+        // Second reply: the tool_use block. The call must recover, and both
+        // requests must keep the 5.5-compatible shape.
+        let with_tool = vec![
+            sse_chunk(
+                json!({"type":"message_start","message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":10}}}),
+            ),
+            sse_chunk(
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu","name":"extract_unified","input":{}}}),
+            ),
+            sse_chunk(
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":STREAM_TOOL_ARGS}}),
+            ),
+            sse_chunk(json!({"type":"content_block_stop","index":0})),
+            sse_chunk(
+                json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":200}}),
+            ),
+            sse_chunk(json!({"type":"message_stop"})),
+        ];
+        let (url, handle) = serve_sse_replies(vec![text_only_sse_reply(), with_tool]);
+        let provider =
+            AnthropicProvider::with_auth(AnthropicAuth::ApiKey("test-key".to_string())).unwrap();
+        let body = json!({
+            "model": "claude-sonnet-5-5",
+            "max_tokens": 1024,
+            "system": "sys",
+            "tools": anthropic_tools("extract_unified", &json!({"type": "object"})),
+            "tool_choice": anthropic_tool_choice(),
+            "messages": [{ "role": "user", "content": "stmt" }]
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result =
+            rt.block_on(provider.post_messages_streaming_at(&url, &body, &[], "extract_unified"));
+        let raws = handle.join().unwrap();
+        assert!(
+            result.is_ok(),
+            "the retry should recover the tool call: {result:?}"
+        );
+        assert_eq!(
+            result.unwrap().value,
+            serde_json::from_str::<Value>(STREAM_TOOL_ARGS).unwrap()
+        );
+        assert_eq!(raws.len(), 2, "exactly one retry");
+        for raw in &raws {
+            let sent: Value = serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            assert_eq!(sent["tool_choice"], json!({"type": "auto"}));
+            assert_eq!(sent["tools"][0]["strict"], json!(true));
+        }
+    }
+
+    #[test]
+    fn test_two_text_only_replies_fail_as_no_tool_use() {
+        let (url, handle) = serve_sse_replies(vec![text_only_sse_reply(), text_only_sse_reply()]);
+        let provider =
+            AnthropicProvider::with_auth(AnthropicAuth::ApiKey("test-key".to_string())).unwrap();
+        let body = json!({
+            "model": "claude-sonnet-5-5",
+            "max_tokens": 1024,
+            "system": "sys",
+            "tools": anthropic_tools("extract_unified", &json!({"type": "object"})),
+            "tool_choice": anthropic_tool_choice(),
+            "messages": [{ "role": "user", "content": "stmt" }]
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result =
+            rt.block_on(provider.post_messages_streaming_at(&url, &body, &[], "extract_unified"));
+        let raws = handle.join().unwrap();
+        let err = result.unwrap_err();
+        assert!(matches!(err, ProviderError::NoToolUse { .. }), "got: {err}");
+        assert_eq!(raws.len(), 2, "one retry, not an endless loop");
     }
 
     #[test]

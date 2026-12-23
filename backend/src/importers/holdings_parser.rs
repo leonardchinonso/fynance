@@ -149,23 +149,26 @@ impl HoldingsExtractor for LlmHoldingsParser {
 
 // ── Tool schema ─────────────────────────────────────────────────────────────
 
+// Strict-tool schema shape: every property required (null where a value may
+// be absent), additionalProperties false, no numeric constraints. The
+// compliance test in unified_parser.rs enforces the Claude 5.5 limits.
 pub(crate) fn build_holdings_tool_schema() -> Value {
     json!({
         "type": "object",
         "required": ["detection_confidence", "rows"],
+        "additionalProperties": false,
         "properties": {
             "detection_confidence": {
                 "type": "number",
-                "minimum": 0.0,
-                "maximum": 1.0,
-                "description": "Confidence that this file contains holdings data."
+                "description": "Confidence [0.0–1.0] that this file contains holdings data."
             },
             "rows": {
                 "type": "array",
                 "description": "One element per holding row.",
                 "items": {
                     "type": "object",
-                    "required": ["symbol", "name", "holding_type", "quantity", "currency", "row_confidence"],
+                    "required": ["symbol", "name", "holding_type", "quantity", "price_per_unit", "value", "currency", "sub_account", "as_of", "row_confidence", "derived"],
+                    "additionalProperties": false,
                     "properties": {
                         "symbol": {
                             "type": "string",
@@ -206,9 +209,7 @@ pub(crate) fn build_holdings_tool_schema() -> Value {
                         },
                         "row_confidence": {
                             "type": "number",
-                            "minimum": 0.0,
-                            "maximum": 1.0,
-                            "description": "Confidence that this row was correctly parsed."
+                            "description": "Confidence [0.0–1.0] that this row was correctly parsed."
                         },
                         "derived": {
                             "type": "boolean",
