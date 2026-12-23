@@ -1,6 +1,6 @@
 # 31: View state in the URL: Tax page and report screens
 
-Plan only. No code touched. Written 2026-11-19, re-audited 2026-12-23 against master at `c766471` (after #146, #149, #150).
+Status: done. All seven violations are fixed on `feat/url-view-state`. PR: see the merge commit. Written 2026-11-19, re-audited 2026-12-23 against master at `c766471` (after #146, #149, #150). The as-built params are at the end; the sections above are the plan and audit as written.
 
 ## The rule
 
@@ -15,7 +15,7 @@ Standard taken from these: **every piece of view state a user chooses (filter, t
 
 ## Violations (re-audited 2026-12-23)
 
-All seven findings from the original audit are still present on master. Line numbers below are current.
+All seven findings from the original audit were still present on master at the time of the re-audit. Line numbers below are those of that master.
 
 | # | File:line | State | Lost on refresh | Back/forward | Deep link |
 |---|---|---|---|---|---|
@@ -75,3 +75,36 @@ Conventions to apply, all lifted from the existing hooks:
 - Push-history for filters means more Back presses to leave a page; accepted (matches Budget today).
 - `useUrlState` replace-forcing change touches shared code; keep it additive and defaulted to today's behaviour so existing callers (`import.tsx` etc.) are untouched.
 - CGT preflight (`cgt_report_page.tsx:73`) holds filters in state mid-error; URL-backed filters make retry-on-refresh simpler, not harder.
+
+## As built
+
+| Page | Param | Values | Default (omitted) |
+|---|---|---|---|
+| Tax (`/reports/tax`) | `year` | any `YYYY-YY` | current tax year |
+| | `profile` | profile id (shared with `useUrlFilters`) | navbar or stored profile, else the first |
+| | `edit` | `source/<id>`, `source/new`, `record/<source>/<id>`, `record/<source>/new`, `check/<source>`, `mapping/<source>` | no editor open |
+| Documents | `q` | search text | empty |
+| | `accounts` | comma-separated account ids; `__none__` is the "no account" sentinel | all accounts |
+| | `state` | `orphaned`, `linked` | `all` |
+| | `page` | page number | 1 |
+| | `sort`, `dir` | `file` or `uploaded`; `asc` or `desc` | `uploaded`, descending (`file` ascending) |
+| | `doc_limit` | page size; changing it drops `page` | 25 |
+| CGT filters (`/reports/cgt`) | `period` | any `YYYY-YY`, `custom`, `as-at` | previous tax year |
+| | `start`, `end` | ISO dates; both only for `custom`; `end` alone carries the `as-at` date | none |
+| | `profile` | profile id | navbar or stored profile, else the first |
+| Tax import preview (`/import/tax?entry=`) | `profile` | profile id | none |
+| | `open` | comma-separated row indexes of expanded rows | none expanded |
+
+Push versus replace: year, profile, CGT controls, Documents filters, sort and page, and opening an editor push history, so Back walks through them. Closing an editor, the Documents search box and `open` replace. Opening then closing an editor leaves one dead Back step on the same URL; this is accepted because the clean fix (`navigate(-1)` for an entry `openEdit` pushed) needs a guard against a dialog closing twice.
+
+The Tax page holds its fetches until a profile exists. With no profiles, or a failed profiles request, it shows an empty state or an error with retry rather than skeletons. An editor link carries the resolved profile in the same write as `edit` when there is more than one profile, so it opens the same editor whatever profile the other browser has stored.
+
+## What the plan got wrong or left open
+
+- **Violation 2 (Tax profile).** The old dropdown showed when neither the URL nor the localStorage profile was valid (`activeProfileId = url || storage`), not when the URL profile was invalid. The navbar already has a profile select on the same param. The Tax select stays because Tax needs one taxpayer and the navbar offers "All profiles".
+- **Violation 3 (editors).** Built as `check/<source>` (the check for the page's year), not `check/<source>/<id>`. Also `source/new` and `record/<source>/new`.
+- **Violation 5 (CGT).** Decision: `band` stays out of the URL. It is a write-through input: Generate turns it into the stored `allowable_income_remaining`, and `null` (untouched) is what stops a visit overwriting the stored figure. In the URL a link, a refresh or a Back could set it unseen. It stays in component state. The `as-at` period was not mentioned in the plan and is built.
+- **Profile from localStorage is not written to the URL.** A URL without `profile` resolves to the stored profile, so the same link can show a different taxpayer in another browser. This is app-wide (Budget, Portfolio, Transactions, Investments and CGT behave the same) and was left alone so Tax does not fork it; Tax editor links are the exception (above).
+- **Push versus replace** is as described under As built.
+- **Fetches gated.** Commit `26eadf5` holds the Tax fetches until a profile exists, so no request goes out with an empty profile id.
+- **Smoke.** The smoke script has a view-state section for each of Tax year, Tax profile, the Tax editor, Documents filters, the CGT period and the tax-import profile. The optional step for tax-import `?open=` was not added.
