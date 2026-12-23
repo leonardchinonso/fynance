@@ -87,6 +87,18 @@ describe("useTaxParams", () => {
     expect(result.current.tax.edit).toBeNull()
   })
 
+  it("writes the profile in the same entry as the editor when given one", () => {
+    const { result } = setup("/reports/tax?year=2024-25")
+    act(() => result.current.tax.openEdit({ kind: "check", sourceId: "s1" }, "p2"))
+    const params = new URLSearchParams(result.current.location.search)
+    expect(params.get("edit")).toBe("check/s1")
+    expect(params.get("profile")).toBe("p2")
+    expect(params.get("year")).toBe("2024-25")
+
+    act(() => result.current.navigate(-1))
+    expect(result.current.location.search).toBe("?year=2024-25")
+  })
+
   it("closing removes the param in place and keeps year and profile", () => {
     const { result } = setup("/reports/tax?year=2024-25&profile=p1&edit=check/s1")
     act(() => result.current.tax.closeEdit())

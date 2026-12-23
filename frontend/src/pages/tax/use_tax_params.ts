@@ -6,7 +6,8 @@ import { resolveTaxYear, serializeTaxYear } from "./tax_params"
 
 /**
  * The Tax page's `?year=` and `?edit=` params. Profile is `?profile=`, owned
- * by `useUrlFilters`. Opening an editor pushes history so Back closes it;
+ * by `useUrlFilters`. Opening an editor pushes history so Back closes it, and
+ * can carry the resolved profile in the same write so the link stands alone;
  * closing replaces the entry. Never write these in the same handler tick as a
  * `useUrlFilters` write: the router does not queue functional updaters.
  */
@@ -22,7 +23,8 @@ export function useTaxParams(currentTaxYear: string) {
     [set, currentTaxYear]
   )
   const openEdit = useCallback(
-    (next: EditParam) => set({ edit: serializeEditParam(next) }, { push: true }),
+    (next: EditParam, profile?: string) =>
+      set({ edit: serializeEditParam(next), ...(profile ? { profile } : {}) }, { push: true }),
     [set]
   )
   const closeEdit = useCallback(() => set({ edit: null }), [set])
