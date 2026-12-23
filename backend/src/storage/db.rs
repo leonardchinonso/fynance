@@ -5898,7 +5898,8 @@ impl Db {
             .query_row(
                 "SELECT profile_id, tax_year, brought_forward_losses,
                         allowable_income_remaining, aea_claimed, updated_at,
-                        tax_deducted_at_source, payments_on_account_paid
+                        tax_deducted_at_source, payments_on_account_paid,
+                        earlier_years_underpaid_in_code
                  FROM tax_inputs WHERE profile_id = ?1 AND tax_year = ?2",
                 params![profile_id, tax_year],
                 row_to_tax_inputs,
@@ -5913,6 +5914,7 @@ impl Db {
             aea_claimed: true,
             tax_deducted_at_source: Decimal::ZERO,
             payments_on_account_paid: Decimal::ZERO,
+            earlier_years_underpaid_in_code: Decimal::ZERO,
             updated_at: None,
         }))
     }
@@ -5924,15 +5926,17 @@ impl Db {
             "INSERT INTO tax_inputs
                  (profile_id, tax_year, brought_forward_losses,
                   allowable_income_remaining, aea_claimed, updated_at,
-                  tax_deducted_at_source, payments_on_account_paid)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                  tax_deducted_at_source, payments_on_account_paid,
+                  earlier_years_underpaid_in_code)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(profile_id, tax_year) DO UPDATE SET
                  brought_forward_losses     = excluded.brought_forward_losses,
                  allowable_income_remaining = excluded.allowable_income_remaining,
                  aea_claimed                = excluded.aea_claimed,
                  updated_at                 = excluded.updated_at,
                  tax_deducted_at_source     = excluded.tax_deducted_at_source,
-                 payments_on_account_paid   = excluded.payments_on_account_paid",
+                 payments_on_account_paid   = excluded.payments_on_account_paid,
+                 earlier_years_underpaid_in_code = excluded.earlier_years_underpaid_in_code",
             params![
                 inputs.profile_id,
                 inputs.tax_year,
@@ -5942,6 +5946,7 @@ impl Db {
                 now,
                 inputs.tax_deducted_at_source.to_string(),
                 inputs.payments_on_account_paid.to_string(),
+                inputs.earlier_years_underpaid_in_code.to_string(),
             ],
         )?;
         Ok(())
@@ -6093,6 +6098,7 @@ fn row_to_tax_inputs(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaxInputs> {
     let air: String = row.get(3)?;
     let at_source: String = row.get(6)?;
     let on_account: String = row.get(7)?;
+    let earlier_years: String = row.get(8)?;
     Ok(TaxInputs {
         profile_id: row.get(0)?,
         tax_year: row.get(1)?,
@@ -6112,6 +6118,11 @@ fn row_to_tax_inputs(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaxInputs> {
             7,
             "tax_inputs.payments_on_account_paid",
             &on_account,
+        )?,
+        earlier_years_underpaid_in_code: parse_decimal_column(
+            8,
+            "tax_inputs.earlier_years_underpaid_in_code",
+            &earlier_years,
         )?,
         updated_at: row.get(5)?,
     })
@@ -7157,8 +7168,13 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
     )?;
 
     // ── 21. Tax liability inputs (plan 32) ──
-    // Tax withheld at source and payments on account, entered by the user.
-    for col in ["tax_deducted_at_source", "payments_on_account_paid"] {
+    // Tax withheld at source, payments on account and PAYE collected for earlier
+    // years through the tax code, entered by the user.
+    for col in [
+        "tax_deducted_at_source",
+        "payments_on_account_paid",
+        "earlier_years_underpaid_in_code",
+    ] {
         let probe = format!("SELECT {col} FROM tax_inputs LIMIT 0");
         if conn.prepare(&probe).is_err() {
             conn.execute_batch(&format!(
@@ -11202,6 +11218,7 @@ mod tax_storage_tests {
         assert_eq!(inputs.brought_forward_losses, Decimal::ZERO);
         assert_eq!(inputs.allowable_income_remaining, Decimal::ZERO);
         assert!(inputs.aea_claimed, "the AEA is claimed by default");
+        assert_eq!(inputs.earlier_years_underpaid_in_code, Decimal::ZERO);
         assert_eq!(inputs.profile_id, "nobody");
         assert_eq!(inputs.tax_year, "2024-25");
     }
@@ -11221,6 +11238,7 @@ mod tax_storage_tests {
             aea_claimed: false,
             tax_deducted_at_source: d("12.50"),
             payments_on_account_paid: d("300"),
+            earlier_years_underpaid_in_code: d("120.25"),
             updated_at: None,
         })
         .expect("write");
@@ -11231,6 +11249,7 @@ mod tax_storage_tests {
         assert!(!read.aea_claimed);
         assert_eq!(read.tax_deducted_at_source, d("12.50"));
         assert_eq!(read.payments_on_account_paid, d("300"));
+        assert_eq!(read.earlier_years_underpaid_in_code, d("120.25"));
 
         // Another profile in the same year is unaffected.
         let other = db.get_tax_inputs("sam", "2024-25").expect("read");
@@ -11256,6 +11275,7 @@ mod tax_storage_tests {
             aea_claimed: true,
             tax_deducted_at_source: Decimal::ZERO,
             payments_on_account_paid: Decimal::ZERO,
+            earlier_years_underpaid_in_code: Decimal::ZERO,
             updated_at: None,
         };
         db.put_tax_inputs(&inputs).expect("first write");

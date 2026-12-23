@@ -386,6 +386,7 @@ CREATE TABLE IF NOT EXISTS tax_inputs (
     aea_claimed                INTEGER NOT NULL DEFAULT 1,-- 1 = claim the AEA, 0 = do not
     tax_deducted_at_source     TEXT NOT NULL DEFAULT '0', -- Decimal string, >= 0; tax withheld on interest or other income
     payments_on_account_paid   TEXT NOT NULL DEFAULT '0', -- Decimal string, >= 0; payments on account already made
+    earlier_years_underpaid_in_code TEXT NOT NULL DEFAULT '0', -- Decimal string, >= 0; PAYE collected for earlier years through the tax code
     updated_at                 TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (profile_id, tax_year)
 );

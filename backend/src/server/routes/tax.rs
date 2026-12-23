@@ -248,6 +248,10 @@ pub async fn put_tax_inputs(
         require_non_negative(v, "payments_on_account_paid")?;
         inputs.payments_on_account_paid = v;
     }
+    if let Some(v) = body.earlier_years_underpaid_in_code {
+        require_non_negative(v, "earlier_years_underpaid_in_code")?;
+        inputs.earlier_years_underpaid_in_code = v;
+    }
 
     db.put_tax_inputs(&inputs)?;
     Ok(Json(db.get_tax_inputs(&profile_id, &tax_year)?))
