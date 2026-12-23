@@ -1,8 +1,5 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo } from "react"
 import { ukTaxYearForDate, ukTaxYearToDates, ukTaxYearsBetween } from "@/api/cgt_filter_params"
-import type { IncomeCheck } from "@/bindings/IncomeCheck"
-import type { IncomeRecord } from "@/bindings/IncomeRecord"
-import type { IncomeSource } from "@/bindings/IncomeSource"
 import {
   useEarliestDataDate, useIncomeChecks, useIncomeLineTypes, useIncomeRecords, useIncomeSources, useProfilesData, useTaxSummary,
 } from "@/hooks/data"
@@ -21,6 +18,7 @@ import { LiabilityCard } from "./tax/liability_card"
 import { TaxPackButton } from "./tax/pdf/tax_pack_button"
 import { ReadinessChecklist } from "./tax/readiness_checklist"
 import { RecordDialog } from "./tax/record_dialog"
+import { resolveEditDialog } from "./tax/resolve_edit_dialog"
 import { SelfEmploymentCard } from "./tax/self_employment_card"
 import { SourceDialog } from "./tax/source_dialog"
 import { SectionError } from "./tax/tax_ui"
@@ -36,15 +34,9 @@ function yearWindow(taxYear: string): string {
   }
 }
 
-type DialogState =
-  | { kind: "source"; source: IncomeSource | null }
-  | { kind: "record"; source: IncomeSource; record: IncomeRecord | null }
-  | { kind: "check"; source: IncomeSource; check: IncomeCheck | undefined }
-  | { kind: "mapping"; source: IncomeSource }
-
 export function TaxPage() {
   const currentTaxYear = useMemo(() => ukTaxYearForDate(new Date()), [])
-  const { taxYear, setTaxYear } = useTaxParams(currentTaxYear)
+  const { taxYear, setTaxYear, edit, editRaw, openEdit, closeEdit } = useTaxParams(currentTaxYear)
   const preferred = usePreferredCurrency()
 
   const { profileId: activeProfileId, setProfileId } = useUrlFilters()
@@ -58,7 +50,6 @@ export function TaxPage() {
   const [recordsData, reloadRecords] = useIncomeRecords({ profileId })
   const [checksData, reloadChecks] = useIncomeChecks(profileId, taxYear)
   const [summaryData, reloadSummary] = useTaxSummary(taxYear, profileId)
-  const [dialog, setDialog] = useState<DialogState | null>(null)
 
   const catalogue = lineTypes.status === "succeeded" || lineTypes.status === "reloading" ? lineTypes.value : []
   const allRecords = recordsData.status === "succeeded" || recordsData.status === "reloading" ? recordsData.value : []
@@ -85,7 +76,7 @@ export function TaxPage() {
   }
 
   function saved() {
-    setDialog(null)
+    closeEdit()
     reloadAll()
   }
 
@@ -97,6 +88,16 @@ export function TaxPage() {
   const sources = sourcesData.status === "succeeded" || sourcesData.status === "reloading" ? sourcesData.value : []
   const employmentSources = sources.filter((s) => s.source_type === "employment")
   const businessSources = sources.filter((s) => s.source_type === "self_employment")
+
+  const resolution = resolveEditDialog(edit, {
+    profileId, profilesLoaded: profilesData.status === "succeeded" || profilesData.status === "reloading",
+    taxYear, sources: sourcesData, records: recordsData, checks: checksData, lineTypes, summary: summaryData,
+  })
+  const dialog = resolution.state === "open" ? resolution.dialog : null
+  const dropEdit = resolution.state === "missing" || (editRaw !== "" && edit === null)
+  useEffect(() => {
+    if (dropEdit) closeEdit()
+  }, [dropEdit, closeEdit])
 
   return (
     <div className="space-y-4">
@@ -125,7 +126,7 @@ export function TaxPage() {
         {windowLabel && <span className="text-sm text-muted-foreground">{windowLabel}</span>}
         <div className="flex-1" />
         <TaxPackButton profileId={profileId} taxYear={taxYear} />
-        <Button size="sm" onClick={() => setDialog({ kind: "source", source: null })} disabled={!profileId}>
+        <Button size="sm" onClick={() => openEdit({ kind: "source", sourceId: null })} disabled={!profileId}>
           <Plus className="mr-1.5 h-4 w-4" />
           Add income source
         </Button>
@@ -155,7 +156,7 @@ export function TaxPage() {
         <EmptyState
           title="No income sources yet"
           message="Add an employer or a business for this taxpayer, then record payslips and sales against it."
-          action={{ label: "Add income source", onClick: () => setDialog({ kind: "source", source: null }) }}
+          action={{ label: "Add income source", onClick: () => openEdit({ kind: "source", sourceId: null }) }}
         />
       )}
 
@@ -172,10 +173,10 @@ export function TaxPage() {
               catalogue={catalogue}
               taxYear={taxYear}
               currency={preferred}
-              onEditSource={() => setDialog({ kind: "source", source: s })}
-              onAddRecord={() => setDialog({ kind: "record", source: s, record: null })}
-              onEditRecord={(record) => setDialog({ kind: "record", source: s, record })}
-              onEditCheck={(check) => setDialog({ kind: "check", source: s, check })}
+              onEditSource={() => openEdit({ kind: "source", sourceId: s.id })}
+              onAddRecord={() => openEdit({ kind: "record", sourceId: s.id, recordId: null })}
+              onEditRecord={(record) => openEdit({ kind: "record", sourceId: s.id, recordId: record.id })}
+              onEditCheck={() => openEdit({ kind: "check", sourceId: s.id })}
               reload={reloadAll}
             />
           ))}
@@ -195,11 +196,11 @@ export function TaxPage() {
               catalogue={catalogue}
               taxYear={taxYear}
               currency={preferred}
-              onEditSource={() => setDialog({ kind: "source", source: s })}
-              onAddRecord={() => setDialog({ kind: "record", source: s, record: null })}
-              onEditRecord={(record) => setDialog({ kind: "record", source: s, record })}
-              onEditCheck={(check) => setDialog({ kind: "check", source: s, check })}
-              onMapCategories={() => setDialog({ kind: "mapping", source: s })}
+              onEditSource={() => openEdit({ kind: "source", sourceId: s.id })}
+              onAddRecord={() => openEdit({ kind: "record", sourceId: s.id, recordId: null })}
+              onEditRecord={(record) => openEdit({ kind: "record", sourceId: s.id, recordId: record.id })}
+              onEditCheck={() => openEdit({ kind: "check", sourceId: s.id })}
+              onMapCategories={() => openEdit({ kind: "mapping", sourceId: s.id })}
               reload={reloadAll}
             />
           ))}
@@ -212,7 +213,7 @@ export function TaxPage() {
       </div>
 
       {dialog?.kind === "source" && (
-        <SourceDialog profileId={profileId} source={dialog.source} onClose={() => setDialog(null)} onSaved={saved} />
+        <SourceDialog profileId={profileId} source={dialog.source} onClose={closeEdit} onSaved={saved} />
       )}
       {dialog?.kind === "record" && (
         <RecordDialog
@@ -220,7 +221,7 @@ export function TaxPage() {
           record={dialog.record}
           taxYear={taxYear}
           catalogue={catalogue}
-          onClose={() => setDialog(null)}
+          onClose={closeEdit}
           onSaved={saved}
         />
       )}
@@ -229,7 +230,7 @@ export function TaxPage() {
           source={dialog.source}
           check={dialog.check}
           taxYear={taxYear}
-          onClose={() => setDialog(null)}
+          onClose={closeEdit}
           onSaved={saved}
         />
       )}
@@ -239,7 +240,7 @@ export function TaxPage() {
           unmapped={summary?.self_employment.find((e) => e.source_id === dialog.source.id)?.bank_expenses.unmapped ?? []}
           catalogue={catalogue}
           currency={preferred}
-          onClose={() => setDialog(null)}
+          onClose={closeEdit}
           onSaved={saved}
         />
       )}

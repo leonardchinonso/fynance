@@ -66,4 +66,31 @@ describe("useTaxParams", () => {
     expect(params.get("year")).toBe("2024-25")
     expect(localStorage.getItem("fynance-profile")).toBe("p2")
   })
+
+  it("reads a deep-linked editor and ignores a malformed one", () => {
+    expect(setup("/reports/tax?edit=record/s1/r1").result.current.tax.edit).toEqual({
+      kind: "record", sourceId: "s1", recordId: "r1",
+    })
+    expect(setup("/reports/tax?edit=nonsense").result.current.tax.edit).toBeNull()
+  })
+
+  it("opens an editor with a new history entry, so Back closes it", () => {
+    const { result } = setup("/reports/tax?year=2024-25&profile=p1")
+    act(() => result.current.tax.openEdit({ kind: "source", sourceId: null }))
+    const params = new URLSearchParams(result.current.location.search)
+    expect(params.get("edit")).toBe("source/new")
+    expect(params.get("year")).toBe("2024-25")
+    expect(params.get("profile")).toBe("p1")
+
+    act(() => result.current.navigate(-1))
+    expect(new URLSearchParams(result.current.location.search).get("edit")).toBeNull()
+    expect(result.current.tax.edit).toBeNull()
+  })
+
+  it("closing removes the param in place and keeps year and profile", () => {
+    const { result } = setup("/reports/tax?year=2024-25&profile=p1&edit=check/s1")
+    act(() => result.current.tax.closeEdit())
+    expect(result.current.location.search).toBe("?year=2024-25&profile=p1")
+    expect(result.current.tax.edit).toBeNull()
+  })
 })
