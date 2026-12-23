@@ -103,7 +103,7 @@ export function missingMonths(taxYear: string, covered: string[]): string[] {
   return taxYearMonths(taxYear).filter((m) => !have.has(m))
 }
 
-/** Edit-form input for an existing line item, keeping its link and label. */
+/** Edit-form input for an existing line item, keeping its links and label. */
 export function lineItemToInput(item: IncomeLineItem): IncomeLineItemInput {
   return {
     line_type: item.line_type,
@@ -111,7 +111,7 @@ export function lineItemToInput(item: IncomeLineItem): IncomeLineItemInput {
     currency: item.currency,
     basis: item.basis,
     label: item.label,
-    investment_event_id: item.investment_event_id,
+    investment_event_ids: item.investment_event_ids,
   }
 }
 

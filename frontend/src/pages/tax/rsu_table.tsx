@@ -6,15 +6,14 @@ import type { VestCandidate } from "@/bindings/VestCandidate"
 import { useVestCandidates } from "@/hooks/data"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import { ConfirmDialog } from "@/components/confirm_dialog"
 import { alignedPricePerShare, lineItemToInput, recordMonth } from "./tax_helpers"
 import { Money, errorMessage } from "./tax_ui"
-
-const NO_LINK = "none"
 
 function MatchBadge({ status }: { status: RsuVestSummary["status"] }) {
   if (status === "matched") {
@@ -29,54 +28,96 @@ function MatchBadge({ status }: { status: RsuVestSummary["status"] }) {
 }
 
 function candidateLabel(c: VestCandidate): string {
-  return `${c.symbol} ${c.date}, ${c.quantity} sh (${c.account_name})`
+  return `${c.symbol} ${c.date}, ${c.quantity} sh`
+}
+
+function signed(amount: string | undefined): string {
+  const n = Number(amount)
+  if (!amount || !Number.isFinite(n)) return ""
+  return `${n > 0 ? "+" : ""}${n.toFixed(2)}`
+}
+
+function sameIds(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id) => b.includes(id))
 }
 
 function RsuRow({
-  rsu, record, currency, onChanged,
+  rsu, record, ordinal, currency, onChanged,
 }: {
   rsu: RsuVestSummary
   record: IncomeRecord | undefined
+  ordinal: number
   currency: string
   onChanged: () => void
 }) {
-  const [candidates] = useVestCandidates(rsu.record_id)
+  const [candidates, reloadCandidates] = useVestCandidates(rsu.record_id)
   const [aligning, setAligning] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState<string[]>([])
   const list = candidates.status === "succeeded" || candidates.status === "reloading" ? candidates.value : []
-  const linked = list.find((c) => c.investment_event_id === rsu.investment_event_id)
-  const newPrice = linked ? alignedPricePerShare(linked.price_per_share, linked.value_gbp, rsu.vest_value) : null
+  const linked = list.filter((c) => rsu.investment_event_ids.includes(c.investment_event_id))
+  // Lines are matched by position: a record update gives every line a new id.
+  const line = (record?.line_items ?? []).filter((i) => i.line_type === "rsu_vest_value")[ordinal]
+  const suggestedIds = new Set(list.filter((c) => line && c.line_item_id === line.id).map((c) => c.investment_event_id))
+  const suggested = [...suggestedIds]
+  const linkedElsewhere = new Set(
+    (record?.line_items ?? []).filter((i) => i !== line).flatMap((i) => i.investment_event_ids),
+  )
+  const eventTotal = Number(rsu.event_value)
+  const alignedPrices = linked.map((c) => alignedPricePerShare(c.price_per_share, rsu.event_value ?? "", rsu.vest_value))
+  const canAlign = linked.length === rsu.investment_event_ids.length && linked.length > 0 &&
+    Number.isFinite(eventTotal) && alignedPrices.every((p) => p !== null)
 
-  async function link(eventId: string | undefined) {
-    if (!record) return
+  async function link(eventIds: string[]): Promise<boolean> {
+    if (!record || !line) return false
     setBusy(true)
     setError(null)
     try {
       await api.updateIncomeRecord(record.id, {
         line_items: record.line_items.map((i) => ({
           ...lineItemToInput(i),
-          investment_event_id: i.id === rsu.line_item_id ? eventId : i.investment_event_id,
+          investment_event_ids: i === line ? eventIds : i.investment_event_ids,
         })),
       })
+      reloadCandidates()
       onChanged()
+      return true
     } catch (err) {
       setError(errorMessage(err))
+      return false
     } finally {
       setBusy(false)
     }
   }
 
+  function toggle(eventId: string, on: boolean) {
+    setDraft((ids) => (on ? [...ids.filter((id) => id !== eventId), eventId] : ids.filter((id) => id !== eventId)))
+  }
+
+  function onOpenChange(next: boolean) {
+    if (next) setDraft(rsu.investment_event_ids)
+    setOpen(next)
+  }
+
+  async function apply() {
+    if (await link(draft)) setOpen(false)
+  }
+
   async function align() {
-    if (!linked || !newPrice) return
+    if (!canAlign) return
     setBusy(true)
     setError(null)
     try {
-      await api.updateInvestment(linked.investment_event_id, {
-        event_type: null, symbol: null, date: null, quantity: null, price_per_share: newPrice,
-        fee: null, currency: null, fee_currency: null, notes: null,
-      })
+      for (const [n, c] of linked.entries()) {
+        await api.updateInvestment(c.investment_event_id, {
+          event_type: null, symbol: null, date: null, quantity: null, price_per_share: alignedPrices[n],
+          fee: null, currency: null, fee_currency: null, notes: null,
+        })
+      }
       setAligning(false)
+      reloadCandidates()
       onChanged()
     } catch (err) {
       setError(errorMessage(err))
@@ -90,29 +131,75 @@ function RsuRow({
       <TableCell className="whitespace-nowrap">{record ? recordMonth(record) : "-"}</TableCell>
       <TableCell className="text-right"><Money amount={rsu.vest_value} currency={currency} /></TableCell>
       <TableCell>
-        <Select
-          value={rsu.investment_event_id ?? NO_LINK}
-          onValueChange={(v) => v && void link(v === NO_LINK ? undefined : v)}
-          disabled={busy}
-        >
-          <SelectTrigger className="w-[260px] max-w-full">
-            <span className="truncate">
-              {linked ? candidateLabel(linked) : rsu.investment_event_id ? "Linked vest event" : "Link a vest event"}
-            </span>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NO_LINK}>No link</SelectItem>
-            {list.map((c) => (
-              <SelectItem key={c.investment_event_id} value={c.investment_event_id}>
-                {candidateLabel(c)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex flex-wrap items-center gap-2">
+          <Popover open={open} onOpenChange={onOpenChange}>
+            <PopoverTrigger render={<Button variant="outline" size="sm" disabled={busy} className="w-[200px] max-w-full justify-start" />}>
+              <span className="truncate">
+                {rsu.investment_event_ids.length
+                  ? `${rsu.investment_event_ids.length} vest event${rsu.investment_event_ids.length === 1 ? "" : "s"} linked`
+                  : "Link vest events"}
+              </span>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-80">
+              {candidates.status === "failed" && (
+                <p className="text-xs text-destructive">Could not load vest events: {candidates.error}</p>
+              )}
+              {(candidates.status === "loading" || candidates.status === "idle") && (
+                <p className="text-xs text-muted-foreground">Loading vest events...</p>
+              )}
+              {list.length === 0 && (candidates.status === "succeeded" || candidates.status === "reloading") && (
+                <p className="text-xs text-muted-foreground">No vest events nearby.</p>
+              )}
+              {list.map((c) => (
+                <label key={c.investment_event_id} className="flex items-center gap-2 text-xs">
+                  <Checkbox
+                    checked={draft.includes(c.investment_event_id)}
+                    disabled={busy || linkedElsewhere.has(c.investment_event_id)}
+                    onCheckedChange={(on) => toggle(c.investment_event_id, on === true)}
+                  />
+                  <span className="flex-1">
+                    {candidateLabel(c)}
+                    {suggestedIds.has(c.investment_event_id) && (
+                      <Badge variant="outline" className="ml-1.5">Suggested</Badge>
+                    )}
+                  </span>
+                  <Money amount={c.value_gbp} currency={currency} />
+                </label>
+              ))}
+              {error && <p className="text-xs text-destructive">{error}</p>}
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>Cancel</Button>
+                <Button
+                  size="sm"
+                  disabled={busy || sameIds(draft, rsu.investment_event_ids)}
+                  onClick={() => void apply()}
+                >
+                  Apply
+                </Button>
+              </div>
+            </PopoverContent>
+          </Popover>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy || suggested.length === 0}
+            title={suggested.length ? undefined : "No suggested events for this line"}
+            onClick={() => void link(suggested)}
+          >
+            Link suggested
+          </Button>
+        </div>
         {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
       </TableCell>
       <TableCell className="text-right">
-        {rsu.event_value ? <Money amount={rsu.event_value} currency={currency} /> : <span className="text-muted-foreground">-</span>}
+        {rsu.event_value ? (
+          <>
+            <Money amount={rsu.event_value} currency={currency} />
+            <div className="text-xs text-muted-foreground">
+              {rsu.investment_event_ids.length} linked, {signed(rsu.difference)} vs payslip
+            </div>
+          </>
+        ) : <span className="text-muted-foreground">-</span>}
       </TableCell>
       <TableCell><MatchBadge status={rsu.status} /></TableCell>
       <TableCell className="text-right">
@@ -120,8 +207,8 @@ function RsuRow({
           <Button
             variant="outline"
             size="sm"
-            disabled={!newPrice || busy}
-            title={newPrice ? undefined : "The vest event is not among the nearby candidates"}
+            disabled={!canAlign || busy}
+            title={canAlign ? undefined : "A linked vest event is not among the nearby candidates"}
             onClick={() => { setError(null); setAligning(true) }}
           >
             Align cost basis
@@ -138,9 +225,9 @@ function RsuRow({
         error={error}
         onConfirm={() => void align()}
       >
-        Sets the price per share of the {linked?.symbol} vest on {linked?.date} from{" "}
-        {linked?.price_per_share} to {newPrice} {linked?.currency}, so its value matches the{" "}
-        <Money amount={rsu.vest_value} currency={currency} /> taxed as pay. Capital gains figures that use this event will change.
+        Scales the price per share of {linked.length} linked vest event{linked.length === 1 ? "" : "s"} by{" "}
+        {(Number(rsu.vest_value) / eventTotal).toFixed(4)}, so together they match the{" "}
+        <Money amount={rsu.vest_value} currency={currency} /> taxed as pay. Capital gains figures that use these events will change.
       </ConfirmDialog>
     </TableRow>
   )
@@ -171,15 +258,19 @@ export function RsuTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rsu.map((r) => (
+            {rsu.map((r, n) => {
+              const ordinal = rsu.slice(0, n).filter((x) => x.record_id === r.record_id).length
+              return (
               <RsuRow
-                key={r.line_item_id}
+                key={`${r.record_id}:${ordinal}`}
                 rsu={r}
+                ordinal={ordinal}
                 record={records.find((rec) => rec.id === r.record_id)}
                 currency={currency}
                 onChanged={onChanged}
               />
-            ))}
+              )
+            })}
           </TableBody>
         </Table>
       </div>

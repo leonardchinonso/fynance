@@ -23,9 +23,9 @@ interface LineDraft {
   line_type: IncomeLineType
   amount: string
   basis: IncomeBasis
-  /** Carried through unchanged so an edit keeps the printed label and RSU link. */
+  /** Carried through unchanged so an edit keeps the printed label and RSU links. */
   label?: string
-  investment_event_id?: string
+  investment_event_ids?: string[]
 }
 
 const DEFAULT_LINES: Record<string, IncomeLineType[]> = {
@@ -45,7 +45,7 @@ function initialLines(source: IncomeSource, record: IncomeRecord | null): LineDr
 function toInput(d: LineDraft, currency: string): IncomeLineItemInput {
   return {
     line_type: d.line_type, amount: d.amount.trim(), currency, basis: d.basis,
-    label: d.label, investment_event_id: d.investment_event_id,
+    label: d.label, investment_event_ids: d.investment_event_ids,
   }
 }
 

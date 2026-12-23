@@ -468,6 +468,15 @@ CREATE TABLE IF NOT EXISTS income_line_items (
 );
 CREATE INDEX IF NOT EXISTS idx_income_line_items_record ON income_line_items(record_id);
 
+-- rsu_vest_value lines link to many vest events. The old single
+-- income_line_items.investment_event_id column is read for old data and never written.
+CREATE TABLE IF NOT EXISTS income_line_item_vests (
+    line_item_id        TEXT NOT NULL REFERENCES income_line_items(id) ON DELETE CASCADE,
+    investment_event_id TEXT NOT NULL REFERENCES investments(id) ON DELETE CASCADE,
+    PRIMARY KEY (line_item_id, investment_event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_income_line_item_vests_event ON income_line_item_vests(investment_event_id);
+
 CREATE TABLE IF NOT EXISTS income_checks (
     id           TEXT PRIMARY KEY,
     source_id    TEXT NOT NULL REFERENCES income_sources(id),

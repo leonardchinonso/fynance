@@ -5,4 +5,12 @@ import type { IncomeLineType } from "./IncomeLineType";
 /**
  * A line item in a request body. `currency` defaults to the record's.
  */
-export type IncomeLineItemInput = { line_type: IncomeLineType, amount: string, currency?: string, basis: IncomeBasis, label?: string, investment_event_id?: string, };
+export type IncomeLineItemInput = { line_type: IncomeLineType, amount: string, currency?: string, basis: IncomeBasis, label?: string, 
+/**
+ * `rsu_vest_value` only: the linked `vest` investment events.
+ */
+investment_event_ids?: Array<string>, 
+/**
+ * Older single-link form; merged into `investment_event_ids`.
+ */
+investment_event_id?: string, };

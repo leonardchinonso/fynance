@@ -2,6 +2,8 @@
 //! items, and checks. Validation lives in `crate::income`; these methods trust
 //! their inputs and only do the SQL.
 
+use std::collections::HashSet;
+
 use anyhow::{Result, anyhow};
 use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
@@ -123,7 +125,7 @@ fn row_to_line_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<IncomeLineItem>
         currency: row.get(3)?,
         basis: enum_from_str(4, "income_line_items.basis", &basis)?,
         label: row.get(5)?,
-        investment_event_id: row.get(6)?,
+        investment_event_ids: Vec::new(),
     })
 }
 
@@ -285,33 +287,83 @@ impl Db {
         items: &[IncomeLineItemInput],
     ) -> Result<()> {
         for item in items {
+            let line_id = uuid::Uuid::new_v4().to_string();
             self.conn.execute(
                 "INSERT INTO income_line_items
-                    (id, record_id, line_type, amount, currency, basis, label, investment_event_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    (id, record_id, line_type, amount, currency, basis, label)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
-                    uuid::Uuid::new_v4().to_string(),
+                    line_id,
                     record_id,
                     item.line_type.as_str(),
                     item.amount.to_string(),
                     item.currency.as_deref().unwrap_or(record_currency),
                     enum_to_str(&item.basis),
                     item.label,
-                    item.investment_event_id,
                 ],
             )?;
+            for event_id in item.event_ids() {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO income_line_item_vests (line_item_id, investment_event_id)
+                     VALUES (?1, ?2)",
+                    params![line_id, event_id],
+                )?;
+            }
         }
         Ok(())
     }
 
+    /// Linked vest events of a line: the join rows, plus the legacy column of
+    /// databases that predate the join table, without repeats.
+    fn load_vest_links(&self, line_id: &str) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = Vec::new();
+        let legacy: Option<String> = self.conn.query_row(
+            "SELECT investment_event_id FROM income_line_items WHERE id = ?1",
+            params![line_id],
+            |r| r.get(0),
+        )?;
+        ids.extend(legacy);
+        let mut stmt = self.conn.prepare(
+            "SELECT investment_event_id FROM income_line_item_vests
+             WHERE line_item_id = ?1 ORDER BY rowid",
+        )?;
+        for id in stmt.query_map(params![line_id], |r| r.get::<_, String>(0))? {
+            let id = id?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Vest events linked from lines of any record other than `record_id`.
+    pub fn vest_links_outside_record(&self, record_id: &str) -> Result<HashSet<String>> {
+        let mut ids = HashSet::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT v.investment_event_id FROM income_line_item_vests v
+             JOIN income_line_items li ON li.id = v.line_item_id
+             WHERE li.record_id != ?1
+             UNION
+             SELECT investment_event_id FROM income_line_items
+             WHERE record_id != ?1 AND investment_event_id IS NOT NULL",
+        )?;
+        for id in stmt.query_map(params![record_id], |r| r.get::<_, String>(0))? {
+            ids.insert(id?);
+        }
+        Ok(ids)
+    }
+
     fn load_line_items(&self, record_id: &str) -> Result<Vec<IncomeLineItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, line_type, amount, currency, basis, label, investment_event_id
+            "SELECT id, line_type, amount, currency, basis, label
              FROM income_line_items WHERE record_id = ?1 ORDER BY rowid",
         )?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map(params![record_id], row_to_line_item)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        for row in &mut rows {
+            row.investment_event_ids = self.load_vest_links(&row.id)?;
+        }
         Ok(rows)
     }
 

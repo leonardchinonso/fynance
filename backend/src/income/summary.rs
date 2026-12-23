@@ -24,8 +24,20 @@ use crate::storage::db::Db;
 use crate::util::fx::FxRateMap;
 use crate::util::tax_year::TaxYear;
 
-/// An RSU vest line matches its event when the two GBP values are within this.
+/// An RSU vest line matches its events when the two values are within this
+/// flat amount (in the preferred currency) ...
 pub const VEST_TOLERANCE: Decimal = Decimal::from_parts(1, 0, 0, false, 0);
+
+/// ... or within this share of the line's value, whichever is larger: payroll
+/// used one share price per vest date, so our FX at the vest date differs a
+/// little. 0.5%.
+pub const VEST_TOLERANCE_RATE: Decimal = Decimal::from_parts(5, 0, 0, false, 3);
+
+/// The largest gap between linked events and a vest line that still counts as
+/// matched.
+pub fn vest_tolerance(vest_value: Decimal) -> Decimal {
+    VEST_TOLERANCE.max(vest_value.abs() * VEST_TOLERANCE_RATE)
+}
 
 /// Converts amounts to the preferred currency at a date, collecting one
 /// warning per missing rate instead of failing the whole summary (D5).
@@ -203,24 +215,28 @@ fn rsu_rows(records: &[IncomeRecord], db: &Db, fx: &FxRateMap) -> Result<Vec<Rsu
                 record_id: rec.id.clone(),
                 line_item_id: li.id.clone(),
                 vest_value,
-                investment_event_id: None,
+                investment_event_ids: Vec::new(),
                 event_value: None,
+                difference: None,
                 status: RsuLinkStatus::Unlinked,
             };
-            let event = match &li.investment_event_id {
-                Some(event_id) => db.get_investment_event(event_id)?,
-                None => None,
-            };
-            if let Some(ev) = event {
-                let event_id = ev.id.clone();
-                let value = fx.convert_as_of_stored(
+            let mut total = Decimal::ZERO;
+            for event_id in &li.investment_event_ids {
+                let Some(ev) = db.get_investment_event(event_id)? else {
+                    continue;
+                };
+                total += fx.convert_as_of_stored(
                     ev.quantity * ev.price_per_share,
                     &ev.currency,
                     ev.date.date(),
                 );
-                row.investment_event_id = Some(event_id);
-                row.event_value = Some(value);
-                row.status = if (value - vest_value).abs() <= VEST_TOLERANCE {
+                row.investment_event_ids.push(ev.id);
+            }
+            if !row.investment_event_ids.is_empty() {
+                let difference = total - vest_value;
+                row.event_value = Some(total);
+                row.difference = Some(difference);
+                row.status = if difference.abs() <= vest_tolerance(vest_value) {
                     RsuLinkStatus::Matched
                 } else {
                     RsuLinkStatus::Mismatch
@@ -533,6 +549,7 @@ pub fn adjustment_lines(
             currency: Some(fx.preferred().to_string()),
             basis: IncomeBasis::Period,
             label: Some("Year-end adjustment".to_string()),
+            investment_event_ids: None,
             investment_event_id: None,
         })
         .collect())

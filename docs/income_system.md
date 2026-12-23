@@ -117,7 +117,14 @@ CREATE TABLE income_line_items (
     currency TEXT NOT NULL,
     basis TEXT NOT NULL DEFAULT 'period',   -- period | year_to_date
     label TEXT,
-    investment_event_id TEXT REFERENCES investments(id) ON DELETE SET NULL  -- rsu_vest_value only
+    investment_event_id TEXT REFERENCES investments(id) ON DELETE SET NULL  -- legacy single link: read, never written
+);
+
+-- rsu_vest_value lines link to many vest events
+CREATE TABLE income_line_item_vests (
+    line_item_id TEXT NOT NULL REFERENCES income_line_items(id) ON DELETE CASCADE,
+    investment_event_id TEXT NOT NULL REFERENCES investments(id) ON DELETE CASCADE,
+    PRIMARY KEY (line_item_id, investment_event_id)
 );
 ```
 
@@ -235,8 +242,10 @@ tax 400. Box 1 is 8,550 (taxable, not gross) and box 2 is 1,200. The third paysl
 counted twice.
 
 RSUs: a vest shows up in the payslip as taxable pay and PAYE already, so `rsu_vest_value` and
-`rsu_tax` are informational. The Tax page compares each vest line with the matching vest event
-in the investments data (values within a small tolerance) and shows a match badge.
+`rsu_tax` are informational. Payroll sums every vest of a quarter into one line on a payslip about forty days later, so a line links to
+many vest events. The Tax page compares each vest line with the sum of its linked events (within the larger
+of 1 and 0.5% of the line, since payroll used one price per vest date) and shows a match badge and the signed
+difference. The candidates endpoint suggests which events belong to which line.
 
 ### Self-employment: SA103S
 
