@@ -83,6 +83,9 @@ PutTaxConfigPayload); `backend/src/server/mod.rs` route block; `frontend/src/pag
 - **D5. `tax_inputs` gains two user-entered columns:** `tax_deducted_at_source` (tax withheld on
   interest or other income, default 0) and `payments_on_account_paid` (payments on account already
   made towards this year, default 0). Both reduce the balance. Probe-based migration block 20.
+  A third, `earlier_years_underpaid_in_code` (default 0), is the part of this year's PAYE collected
+  for earlier years through the tax code; it is shown as its own negative `tax_paid` line and
+  taken off the PAYE credited, so it raises the balance rather than reducing it.
 - **D6. PAYE comes from the summed payslip records, never directly from the P60.** The figure is
   `Σ employment[].boxes.tax` from the existing summary (period records plus any year-end
   adjustment), which honours plan 30's "checks are compared, never summed". When a P60 check has

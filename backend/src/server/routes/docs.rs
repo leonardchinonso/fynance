@@ -574,7 +574,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                             "description": "status (computed|unavailable|none), derived_headroom (unused basic rate band worked out here), stored_headroom (what the CGT report uses), computation? (the CGT TaxComputation), reason? (why unavailable), tax. When unavailable, CGT is left out of the totals and a warning says why."
                         },
                         "total_liability": { "type": "string", "description": "income_tax + class4 + cgt." },
-                        "tax_paid": { "type": "array", "items": { "type": "object", "description": "key, label, amount: PAYE per employer, tax deducted at source, payments on account paid." } },
+                        "tax_paid": { "type": "array", "items": { "type": "object", "description": "key, label, amount: PAYE per employer, earlier_years_underpaid_in_code (a negative line, present when that input is above zero), tax deducted at source, payments on account paid." } },
                         "total_paid": { "type": "string" },
                         "balance": { "type": "string", "description": "total_liability - total_paid. Positive: due. Negative: a refund." },
                         "outcome": { "type": "string", "enum": ["due", "refund", "nil"] },
@@ -583,7 +583,7 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                         "student_loan": { "type": "object", "description": "deducted_by_employer, postgraduate_deducted_by_employer, note. Information only." },
                         "parameters": { "type": "array", "items": { "type": "object", "description": "key, label, amount? or rate?: the statutory parameters used." } },
                         "steps": { "type": "array", "items": { "type": "object", "description": "key, label, amount?, detail?, kind (income|subtotal|deduction|tax|total|info)." } },
-                        "warnings": { "type": "array", "items": { "type": "string" } }
+                        "warnings": { "type": "array", "items": { "type": "string" }, "description": "Only things that need attention for this profile and year. Empty when there are none." }
                     }
                 },
                 "InterestSummary": {
@@ -1949,7 +1949,10 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                     "that only toggles the AEA will not silently zero the brought-forward losses and change ",
                     "the tax due without saying so. `tax_deducted_at_source` (tax withheld on interest or ",
                     "other income) and `payments_on_account_paid` are user-entered and reduce the balance in ",
-                    "the tax liability. `brought_forward_losses` is user-entered, never computed: ",
+                    "the tax liability. `earlier_years_underpaid_in_code` (the SA100 \"Underpaid tax for ",
+                    "earlier years included in your tax code\") is user-entered too: it is the part of this ",
+                    "year's PAYE collected for earlier years, so it is taken off the PAYE credited and ",
+                    "raises the balance by the same amount. `brought_forward_losses` is user-entered, never computed: ",
                     "a derived figure may be offered as a prefill, but it can only ever overstate, because a ",
                     "UK capital loss carries forward only if it was claimed within four years of the end of ",
                     "the year it arose and only the excess after that year's own gains carries at all — ",
