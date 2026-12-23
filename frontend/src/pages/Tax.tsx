@@ -46,10 +46,11 @@ export function TaxPage() {
   const profileId = activeIsValid ? activeProfileId : (profiles[0]?.id ?? "")
 
   const [lineTypes, reloadLineTypes] = useIncomeLineTypes()
-  const [sourcesData, reloadSources] = useIncomeSources(profileId)
-  const [recordsData, reloadRecords] = useIncomeRecords({ profileId })
-  const [checksData, reloadChecks] = useIncomeChecks(profileId, taxYear)
-  const [summaryData, reloadSummary] = useTaxSummary(taxYear, profileId)
+  const hasProfile = !!profileId
+  const [sourcesData, reloadSources] = useIncomeSources(profileId, hasProfile)
+  const [recordsData, reloadRecords] = useIncomeRecords({ profileId, enabled: hasProfile })
+  const [checksData, reloadChecks] = useIncomeChecks(profileId, taxYear, hasProfile)
+  const [summaryData, reloadSummary] = useTaxSummary(taxYear, profileId, hasProfile)
 
   const catalogue = lineTypes.status === "succeeded" || lineTypes.status === "reloading" ? lineTypes.value : []
   const allRecords = recordsData.status === "succeeded" || recordsData.status === "reloading" ? recordsData.value : []
