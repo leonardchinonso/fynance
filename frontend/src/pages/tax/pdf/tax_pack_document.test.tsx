@@ -1,7 +1,7 @@
 import { pdf } from "@react-pdf/renderer"
 import { describe, expect, it } from "vitest"
 import { TaxPackDocument } from "./tax_pack_document"
-import type { EmployerPack, TaxPack } from "./tax_pack_data"
+import type { ComputationPack, EmployerPack, TaxPack } from "./tax_pack_data"
 
 function employer(rows: number): EmployerPack {
   return {
@@ -16,6 +16,26 @@ function employer(rows: number): EmployerPack {
   }
 }
 
+const COMPUTATION: ComputationPack = {
+  items: [
+    { label: "Acme Ltd: taxable pay", treatment: "Earnings and other", amount: "£40,000.00", excluded: false, note: null },
+    { label: "Tax-free interest", treatment: "Excluded", amount: "£300.00", excluded: true, note: "Not taxable" },
+  ],
+  steps: [
+    { label: "Total income", amount: "£40,000.00", kind: "subtotal", detail: null },
+    { label: "Balance due", amount: "£126.00", kind: "total", detail: null },
+  ],
+  slices: [{ income: "Earnings and other", band: "Basic rate", amount: "£27,430.00", rate: "20%", tax: "£5,486.00" }],
+  cgtLine: "No chargeable gains",
+  taxPaid: [{ label: "Tax deducted through PAYE", amount: "£5,400.00" }],
+  totalPaid: "£5,400.00",
+  balance: { label: "Balance due", amount: "£126.00", dueBy: "2027-01-31" },
+  paymentsOnAccountLine: "Payments on account: below the threshold",
+  studentLoanLine: null,
+  warnings: ["Made-up warning"],
+  notes: ["A footnote"],
+}
+
 const PACK: TaxPack = {
   profileName: "Sam", taxYear: "2025-26", startDate: "2025-04-06", endDate: "2026-04-05",
   generatedAt: "2026-05-01", currency: "GBP",
@@ -28,12 +48,31 @@ const PACK: TaxPack = {
   },
   donations: { giftAid: "20.00", nonGiftAid: "0.00" },
   cgt: null,
+  computation: COMPUTATION,
+  computationError: null,
   attention: ["Acme Ltd: no P60 recorded"],
 }
 
 describe("TaxPackDocument", () => {
   it("renders a long pack to a non-empty PDF", async () => {
     const blob = await pdf(<TaxPackDocument pack={PACK} />).toBlob()
+    expect(blob.size).toBeGreaterThan(1000)
+  }, 30000)
+
+  it("puts the computation on page 1 ahead of the schedules", () => {
+    const pages = TaxPackDocument({ pack: PACK }).props.children as { props: { children: unknown } }[]
+    const first = JSON.stringify(pages[0].props.children)
+    expect(first).toContain("Tax computation")
+    expect(first).toContain("£126.00")
+    expect(first).toContain("Excluded")
+    expect(JSON.stringify(pages[1].props.children)).toContain("Tax return pack")
+  })
+
+  it("prints a clear line when the computation is unavailable", async () => {
+    const pack: TaxPack = { ...PACK, computation: null, computationError: "The tax computation is unavailable" }
+    const pages = TaxPackDocument({ pack }).props.children as { props: { children: unknown } }[]
+    expect(JSON.stringify(pages[0].props.children)).toContain("The tax computation is unavailable")
+    const blob = await pdf(<TaxPackDocument pack={pack} />).toBlob()
     expect(blob.size).toBeGreaterThan(1000)
   }, 30000)
 

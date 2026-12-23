@@ -5,6 +5,8 @@ import type { IncomeSource } from "@/bindings/IncomeSource"
 import type { LineTypeInfo } from "@/bindings/LineTypeInfo"
 import type { RsuVestSummary } from "@/bindings/RsuVestSummary"
 import type { TaxYearSummary } from "@/bindings/TaxYearSummary"
+import type { TaxLiability } from "@/bindings/TaxLiability"
+import { mockTaxLiability } from "@/data/mock_tax_liability"
 import { buildTaxPack, rsuLinkStatusOf } from "./tax_pack_data"
 
 function info(line_type: IncomeLineType, summed: boolean): LineTypeInfo {
@@ -53,10 +55,10 @@ function summary(over: Partial<TaxYearSummary["employment"][number]> = {}, warni
   }
 }
 
-function build(s: TaxYearSummary, records: IncomeRecord[]) {
+function build(s: TaxYearSummary, records: IncomeRecord[], liability: TaxLiability | null = null) {
   return buildTaxPack({
     profileName: "Sam", summary: s, sources: [SOURCE], records, catalogue: CATALOGUE,
-    cgt: null, generatedAt: new Date("2026-05-01T10:00:00Z"), currency: "GBP",
+    cgt: null, liability, generatedAt: new Date("2026-05-01T10:00:00Z"), currency: "GBP",
   })
 }
 
@@ -114,6 +116,38 @@ describe("buildTaxPack", () => {
     const months = ["2025-04", "2025-05", "2025-06", "2025-07", "2025-08", "2025-09", "2025-10", "2025-11", "2025-12", "2026-01", "2026-02", "2026-03"]
     const pack = build(summary({ months_covered: months }), [payslip("r1", "2025-04-30", true)])
     expect(pack.attention).toEqual([])
+  })
+})
+
+describe("buildTaxPack computation", () => {
+  const records = [payslip("r1", "2025-04-30", true)]
+
+  it("maps the liability into printable lines with excluded items marked", () => {
+    const c = build(summary(), records, mockTaxLiability("2025-26", "p1")).computation
+    expect(c).not.toBeNull()
+    expect(c!.balance).toEqual({ label: "Balance due", amount: "£126.00", dueBy: "2027-01-31" })
+    expect(c!.items.map((i) => i.excluded)).toEqual([false, false, true, false])
+    expect(c!.slices[0]).toMatchObject({ band: "Basic rate", rate: "20%", tax: "£5,486.00" })
+    expect(c!.steps.at(-1)).toMatchObject({ label: "Balance due", amount: "£126.00" })
+    expect(c!.studentLoanLine).toContain("Student loan")
+  })
+
+  it("shows a refund as a positive amount", () => {
+    const refund: TaxLiability = { ...mockTaxLiability("2025-26", "p1"), balance: "-75.50", outcome: "refund" }
+    const c = build(summary(), records, refund).computation!
+    expect(c.balance).toEqual({ label: "Refund", amount: "£75.50", dueBy: null })
+  })
+
+  it("appends liability warnings to attention without duplicates", () => {
+    const l = mockTaxLiability("2025-26", "p1")
+    const pack = build(summary({}, [l.warnings[0]]), records, l)
+    expect(pack.attention.filter((a) => a === l.warnings[0])).toHaveLength(1)
+  })
+
+  it("records why the computation is missing when the liability is null", () => {
+    const pack = build(summary(), records, null)
+    expect(pack.computation).toBeNull()
+    expect(pack.computationError).toContain("unavailable")
   })
 })
 

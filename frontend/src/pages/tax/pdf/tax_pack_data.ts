@@ -10,11 +10,15 @@ import type { LineTypeInfo } from "@/bindings/LineTypeInfo"
 import type { RsuLinkStatus } from "@/bindings/RsuLinkStatus"
 import type { RsuVestSummary } from "@/bindings/RsuVestSummary"
 import type { SelfEmploymentSummary } from "@/bindings/SelfEmploymentSummary"
+import type { TaxLiability } from "@/bindings/TaxLiability"
 import type { TaxYearSummary } from "@/bindings/TaxYearSummary"
-import { sumMoney } from "@/lib/money"
+import { absMoney, sumMoney } from "@/lib/money"
 import {
   columnTotals, missingMonths, recordCell, recordMonth, sortRecords, visibleColumns,
 } from "../tax_helpers"
+import {
+  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, ratePercent, treatmentRank,
+} from "../liability_format"
 import { fmt } from "./pdf_format"
 
 export interface ReadinessLine {
@@ -72,6 +76,20 @@ export interface CgtPack {
   disposalCount: number
 }
 
+export interface ComputationPack {
+  items: { label: string; treatment: string; amount: string; excluded: boolean; note: string | null }[]
+  steps: { label: string; amount: string | null; kind: TaxLiability["steps"][number]["kind"]; detail: string | null }[]
+  slices: { income: string; band: string; amount: string; rate: string; tax: string }[]
+  cgtLine: string
+  taxPaid: { label: string; amount: string }[]
+  totalPaid: string
+  balance: { label: string; amount: string; dueBy: string | null }
+  paymentsOnAccountLine: string
+  studentLoanLine: string | null
+  warnings: string[]
+  notes: string[]
+}
+
 export interface TaxPack {
   profileName: string
   taxYear: string
@@ -85,6 +103,8 @@ export interface TaxPack {
   interest: { accounts: InterestAccountTotal[]; taxableTotal: string; nonTaxableTotal: string }
   donations: { giftAid: string; nonGiftAid: string }
   cgt: CgtPack | null
+  computation: ComputationPack | null
+  computationError: string | null
   attention: string[]
 }
 
@@ -95,6 +115,7 @@ export interface TaxPackInput {
   records: IncomeRecord[]
   catalogue: LineTypeInfo[]
   cgt: CapitalGainsResponse | null
+  liability: TaxLiability | null
   generatedAt: Date
   currency: string
 }
@@ -253,6 +274,64 @@ export function attentionItems(summary: TaxYearSummary, employers: EmployerPack[
   return [...items, ...summary.warnings]
 }
 
+const COMPUTATION_UNAVAILABLE = "The tax computation is unavailable: it could not be fetched when this pack was generated."
+
+function cgtLine(l: TaxLiability): string {
+  const { cgt, currency } = l
+  if (cgt.status === "unavailable") return `Not included: ${cgt.reason ?? "figures unavailable"}`
+  if (cgt.status === "none") return "No chargeable gains"
+  return `Capital gains tax ${fmt(cgt.tax, currency)}`
+}
+
+function paymentsOnAccountLine(l: TaxLiability): string {
+  const poa = l.payments_on_account
+  if (!poa.required) return `Payments on account: ${poa.reason}`
+  return `Payments on account for next year, not in the balance: two of ${fmt(poa.each, l.currency)} on ${poa.due_dates.join(" and ")}`
+}
+
+/** The liability as printable lines, every amount already formatted. Pure; does no tax arithmetic. */
+export function computationPack(l: TaxLiability): ComputationPack {
+  const c = l.currency
+  const loan = l.student_loan
+  const hasLoan = Number(loan.deducted_by_employer) > 0 || Number(loan.postgraduate_deducted_by_employer) > 0
+  return {
+    items: [...l.items]
+      .sort((a, b) => treatmentRank(a.treatment) - treatmentRank(b.treatment))
+      .map((i) => ({
+        label: i.label,
+        treatment: TREATMENT_LABEL[i.treatment],
+        amount: fmt(i.amount, c),
+        excluded: i.treatment === "excluded",
+        note: i.note ?? null,
+      })),
+    steps: l.steps.map((s) => ({
+      label: s.label,
+      amount: s.amount === undefined ? null : fmt(s.amount, c),
+      kind: s.kind,
+      detail: s.detail ?? null,
+    })),
+    slices: l.slices.map((s) => ({
+      income: INCOME_TYPE_LABEL[s.income_type],
+      band: BAND_LABEL[s.band],
+      amount: fmt(s.amount, c),
+      rate: ratePercent(s.rate),
+      tax: fmt(s.tax, c),
+    })),
+    cgtLine: cgtLine(l),
+    taxPaid: l.tax_paid.map((p) => ({ label: p.label, amount: fmt(p.amount, c) })),
+    totalPaid: fmt(l.total_paid, c),
+    balance: {
+      label: balanceLabel(l.outcome),
+      amount: fmt(l.outcome === "refund" ? absMoney(l.balance) : l.balance, c),
+      dueBy: l.outcome === "due" ? (l.balance_due_by ?? null) : null,
+    },
+    paymentsOnAccountLine: paymentsOnAccountLine(l),
+    studentLoanLine: hasLoan ? `Student loan: ${loan.note}` : null,
+    warnings: l.warnings,
+    notes: [ROUNDING_NOTE, SCOPE_NOTE],
+  }
+}
+
 export function buildTaxPack(input: TaxPackInput): TaxPack {
   const { summary, sources, records, catalogue, currency } = input
   const yearRecords = records.filter((r) => r.tax_year === summary.tax_year)
@@ -276,6 +355,8 @@ export function buildTaxPack(input: TaxPackInput): TaxPack {
     },
     donations: { giftAid: summary.donations.gift_aid_total, nonGiftAid: summary.donations.non_gift_aid_total },
     cgt: input.cgt ? { summary: input.cgt.summary, disposalCount: input.cgt.realized_events.length } : null,
-    attention: attentionItems(summary, employers, currency),
+    computation: input.liability ? computationPack(input.liability) : null,
+    computationError: input.liability ? null : COMPUTATION_UNAVAILABLE,
+    attention: [...new Set([...attentionItems(summary, employers, currency), ...(input.liability?.warnings ?? [])])],
   }
 }

@@ -15,17 +15,18 @@ export function TaxPackButton({ profileId, taxYear }: { profileId: string; taxYe
     setBusy(true)
     setError(null)
     try {
-      const [summary, sources, records, catalogue, profiles, cgt] = await Promise.all([
+      const [summary, sources, records, catalogue, profiles, cgt, liability] = await Promise.all([
         api.getTaxSummary(taxYear, profileId),
         api.listIncomeSources(profileId),
         api.listIncomeRecords({ profileId, taxYear }),
         api.listIncomeLineTypes(),
         api.getProfiles(),
         api.getCapitalGains({ profileId, period: { kind: "tax-year", taxYear } }).catch(() => null),
+        api.getTaxLiability(taxYear, profileId).catch(() => null),
       ])
       const pack = buildTaxPack({
         profileName: profiles.find((p) => p.id === profileId)?.name ?? profileId,
-        summary, sources, records, catalogue, cgt, currency,
+        summary, sources, records, catalogue, cgt, liability, currency,
         generatedAt: new Date(),
       })
       const [{ pdf }, { TaxPackDocument }] = await Promise.all([
