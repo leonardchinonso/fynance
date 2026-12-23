@@ -24,6 +24,7 @@ import { RecordDialog } from "./tax/record_dialog"
 import { SelfEmploymentCard } from "./tax/self_employment_card"
 import { SourceDialog } from "./tax/source_dialog"
 import { SectionError } from "./tax/tax_ui"
+import { useTaxParams } from "./tax/use_tax_params"
 
 /** Year window subtitle; empty for a malformed year coming from the server. */
 function yearWindow(taxYear: string): string {
@@ -43,15 +44,14 @@ type DialogState =
 
 export function TaxPage() {
   const currentTaxYear = useMemo(() => ukTaxYearForDate(new Date()), [])
-  const [taxYear, setTaxYear] = useState(currentTaxYear)
+  const { taxYear, setTaxYear } = useTaxParams(currentTaxYear)
   const preferred = usePreferredCurrency()
 
-  const { profileId: activeProfileId } = useUrlFilters()
+  const { profileId: activeProfileId, setProfileId } = useUrlFilters()
   const [profilesData] = useProfilesData()
   const profiles = profilesData.status === "succeeded" || profilesData.status === "reloading" ? profilesData.value : []
   const activeIsValid = !!activeProfileId && profiles.some((p) => p.id === activeProfileId)
-  const [pickedProfile, setPickedProfile] = useState<string | null>(null)
-  const profileId = activeIsValid ? activeProfileId : (pickedProfile ?? profiles[0]?.id ?? "")
+  const profileId = activeIsValid ? activeProfileId : (profiles[0]?.id ?? "")
 
   const [lineTypes, reloadLineTypes] = useIncomeLineTypes()
   const [sourcesData, reloadSources] = useIncomeSources(profileId)
@@ -102,8 +102,8 @@ export function TaxPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-lg font-semibold">Tax</h1>
-        {!activeIsValid && profiles.length > 1 && (
-          <Select value={profileId} onValueChange={(v) => v && setPickedProfile(v)}>
+        {profiles.length > 1 && (
+          <Select value={profileId} onValueChange={(v) => v && setProfileId(v)}>
             <SelectTrigger className="w-[160px]" aria-label="Taxpayer profile">
               <span>{profiles.find((p) => p.id === profileId)?.name ?? "Profile"}</span>
             </SelectTrigger>
