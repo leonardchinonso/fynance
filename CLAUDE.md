@@ -229,6 +229,8 @@ DELETE /api/investments/:id                 # delete an investment event
 GET    /api/investments/pools?as_at=         # S104 average-cost pool snapshot per symbol
 GET    /api/investments/capital-gains        # UK CGT report (?tax_year=YYYY-YY | start_date=&end_date=, account_id, symbol, as_at)
 
+GET    /api/tax/liability/:tax_year?profile_id=   # whole self-assessment bill: income tax, Class 4 NIC, CGT, less tax paid, with the working
+
 GET    /api/ingestion/checklist/:month        # per-month ingestion checklist status
 POST   /api/ingestion/checklist/:month/:account_id   # mark an account complete for a month
 

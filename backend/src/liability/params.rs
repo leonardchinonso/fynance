@@ -59,16 +59,19 @@ pub const CATALOGUE: &[ParamDef] = &[
     rate("basic_rate", "Basic rate"),
     rate("higher_rate", "Higher rate"),
     rate("additional_rate", "Additional rate"),
-    amount(
-        "savings_starting_rate_limit",
-        "Savings starting rate band",
-    ),
+    amount("savings_starting_rate_limit", "Savings starting rate band"),
     rate("savings_starting_rate", "Savings starting rate"),
     rate("savings_basic_rate", "Savings basic rate"),
     rate("savings_higher_rate", "Savings higher rate"),
     rate("savings_additional_rate", "Savings additional rate"),
-    amount("psa_basic", "Personal savings allowance, basic rate taxpayer"),
-    amount("psa_higher", "Personal savings allowance, higher rate taxpayer"),
+    amount(
+        "psa_basic",
+        "Personal savings allowance, basic rate taxpayer",
+    ),
+    amount(
+        "psa_higher",
+        "Personal savings allowance, higher rate taxpayer",
+    ),
     amount(
         "psa_additional",
         "Personal savings allowance, additional rate taxpayer",
@@ -77,10 +80,19 @@ pub const CATALOGUE: &[ParamDef] = &[
     rate("dividend_ordinary_rate", "Dividend ordinary rate"),
     rate("dividend_upper_rate", "Dividend upper rate"),
     rate("dividend_additional_rate", "Dividend additional rate"),
-    amount("class4_lower_profits_limit", "Class 4 NIC lower profits limit"),
-    amount("class4_upper_profits_limit", "Class 4 NIC upper profits limit"),
+    amount(
+        "class4_lower_profits_limit",
+        "Class 4 NIC lower profits limit",
+    ),
+    amount(
+        "class4_upper_profits_limit",
+        "Class 4 NIC upper profits limit",
+    ),
     rate("class4_main_rate", "Class 4 NIC main rate"),
-    rate("class4_additional_rate", "Class 4 NIC rate above the upper limit"),
+    rate(
+        "class4_additional_rate",
+        "Class 4 NIC rate above the upper limit",
+    ),
     amount(
         "poa_threshold",
         "Payments on account threshold (bill after tax at source)",

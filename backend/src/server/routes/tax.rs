@@ -11,10 +11,14 @@ use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::liability::params::{INCOME_KIND, ParamKind, def_for};
+use crate::liability::types::TaxLiability;
+use crate::liability::{LiabilityError, compute_tax_liability};
 use crate::model::{PutTaxConfigPayload, PutTaxInputsPayload, TaxConfigEntry, TaxInputs};
 use crate::server::error::AppError;
 use crate::server::state::AppState;
 use crate::server::validation::validate_profile_id;
+use crate::util::fx::FxRateMap;
 
 #[derive(Debug, Deserialize)]
 pub struct TaxConfigQuery {
@@ -88,9 +92,53 @@ pub async fn put_tax_config(
                     ));
                 }
             }
+            INCOME_KIND => {
+                let def = def_for(&rate_kind).ok_or_else(|| {
+                    AppError::bad_request(
+                        format!("unknown income tax parameter {rate_kind:?}"),
+                        "invalid_income_parameter",
+                    )
+                })?;
+                let value = match def.kind {
+                    ParamKind::Amount => e.amount,
+                    ParamKind::Rate => e.rate,
+                }
+                .ok_or_else(|| {
+                    AppError::bad_request(
+                        format!(
+                            "{rate_kind} must carry an {}",
+                            match def.kind {
+                                ParamKind::Amount => "amount",
+                                ParamKind::Rate => "rate",
+                            }
+                        ),
+                        "missing_income_value",
+                    )
+                })?;
+                let out_of_range = match def.kind {
+                    ParamKind::Amount => value < rust_decimal::Decimal::ZERO,
+                    ParamKind::Rate => {
+                        value < rust_decimal::Decimal::ZERO || value > rust_decimal::Decimal::ONE
+                    }
+                };
+                if out_of_range {
+                    return Err(AppError::bad_request(
+                        format!(
+                            "{rate_kind} must be {}",
+                            match def.kind {
+                                ParamKind::Amount => "zero or more",
+                                ParamKind::Rate => "a fraction between 0 and 1",
+                            }
+                        ),
+                        "income_value_out_of_range",
+                    ));
+                }
+            }
             other => {
                 return Err(AppError::bad_request(
-                    format!("unknown tax config kind {other:?}; expected 'aea' or 'rate'"),
+                    format!(
+                        "unknown tax config kind {other:?}; expected 'aea', 'rate' or 'income'"
+                    ),
                     "invalid_tax_config_kind",
                 ));
             }
@@ -181,9 +229,60 @@ pub async fn put_tax_inputs(
     if let Some(v) = body.aea_claimed {
         inputs.aea_claimed = v;
     }
+    if let Some(v) = body.tax_deducted_at_source {
+        require_non_negative(v, "tax_deducted_at_source")?;
+        inputs.tax_deducted_at_source = v;
+    }
+    if let Some(v) = body.payments_on_account_paid {
+        require_non_negative(v, "payments_on_account_paid")?;
+        inputs.payments_on_account_paid = v;
+    }
 
     db.put_tax_inputs(&inputs)?;
     Ok(Json(db.get_tax_inputs(&profile_id, &tax_year)?))
+}
+
+// ── GET /api/tax/liability/:tax_year ──────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct LiabilityQuery {
+    pub profile_id: Option<String>,
+}
+
+pub async fn get_tax_liability(
+    State(state): State<AppState>,
+    Path(tax_year): Path<String>,
+    Query(q): Query<LiabilityQuery>,
+) -> Result<Json<TaxLiability>, AppError> {
+    validate_tax_year(&tax_year)?;
+    let profile_id = q
+        .profile_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad_request("profile_id is required", "missing_profile_id"))?;
+
+    // One lock for the whole request: the CGT engine reuses this guard.
+    let db = state.db();
+    if !db.profile_exists(&profile_id)? {
+        return Err(AppError::bad_request(
+            format!("profile {profile_id} not found"),
+            "profile_not_found",
+        ));
+    }
+    let fx = FxRateMap::new(db.get_currencies()?)?;
+    let historical = db.get_exchange_rates_for_quote(fx.preferred())?;
+    let fx = fx.with_historical(historical);
+
+    match compute_tax_liability(&db, &profile_id, &tax_year, &fx) {
+        Ok(liability) => Ok(Json(liability)),
+        Err(LiabilityError::ConfigIncomplete(missing)) => Err(AppError::bad_request(
+            format!(
+                "tax config for {tax_year} is missing income tax parameters: {}",
+                missing.join(", ")
+            ),
+            "tax_config_incomplete",
+        )),
+        Err(LiabilityError::Other(e)) => Err(e.into()),
+    }
 }
 
 // ── Validation helpers ────────────────────────────────────────────────────────

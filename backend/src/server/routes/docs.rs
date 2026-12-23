@@ -524,6 +524,68 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                         "warnings": { "type": "array", "items": { "type": "string" } }
                     }
                 },
+                "TaxLiability": {
+                    "type": "object",
+                    "description": concat!(
+                        "The whole self-assessment bill for one profile and tax year (plan 32): income tax ",
+                        "(tapered personal allowance, basic/higher/additional bands, savings starting rate and ",
+                        "personal savings allowance, dividend allowance and rates, Gift Aid band extension), ",
+                        "Class 4 NIC, and CGT from the CGT engine, less PAYE, tax deducted at source and ",
+                        "payments on account. Every figure is a decimal string in `currency`. `items` lists ",
+                        "everything that fed the computation or was left out; `slices` is every taxable slice ",
+                        "with its rate; `steps` is the plain-English working in reading order. England, Wales ",
+                        "and Northern Ireland rates only."
+                    ),
+                    "required": ["tax_year", "profile_id", "start_date", "end_date", "currency", "items", "totals", "gift_aid", "adjusted_net_income", "personal_allowance", "taxable", "limits", "slices", "income_tax", "class4", "cgt", "total_liability", "tax_paid", "total_paid", "balance", "outcome", "payments_on_account", "student_loan", "parameters", "steps", "warnings"],
+                    "properties": {
+                        "tax_year": { "type": "string", "example": "2025-26" },
+                        "profile_id": { "type": "string" },
+                        "start_date": { "type": "string", "format": "date" },
+                        "end_date": { "type": "string", "format": "date" },
+                        "currency": { "type": "string", "description": "The preferred currency every amount is in." },
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "description": "key, label, source (employment|self_employment|interest|dividends|donations|other), source_id?, amount, treatment (non_savings|savings|dividends|relief|excluded|info), note?."
+                            }
+                        },
+                        "totals": { "type": "object", "description": "non_savings, savings, dividends, total_income." },
+                        "gift_aid": { "type": "object", "description": "net_paid, gross (net / (1 - basic rate)), band_extension." },
+                        "adjusted_net_income": { "type": "string" },
+                        "personal_allowance": { "type": "object", "description": "standard, reduction (the taper), available, against_non_savings, against_savings, against_dividends." },
+                        "taxable": { "type": "object", "description": "non_savings, savings, dividends, total, after the personal allowance." },
+                        "limits": { "type": "object", "description": "basic_rate_limit and higher_rate_limit on taxable income, already widened by Gift Aid." },
+                        "slices": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "description": "income_type (non_savings|savings|dividends), band (starting|personal_savings|dividend_allowance|basic|higher|additional), amount, rate, tax. Nil-rate slices are included because they still use band space."
+                            }
+                        },
+                        "income_tax": { "type": "string" },
+                        "class4": {
+                            "type": "object",
+                            "nullable": true,
+                            "description": "profits, main_amount, main_rate, additional_amount, additional_rate, total. Null when the profile has no self-employment source. Class 2 is not included."
+                        },
+                        "cgt": {
+                            "type": "object",
+                            "description": "status (computed|unavailable|none), derived_headroom (unused basic rate band worked out here), stored_headroom (what the CGT report uses), computation? (the CGT TaxComputation), reason? (why unavailable), tax. When unavailable, CGT is left out of the totals and a warning says why."
+                        },
+                        "total_liability": { "type": "string", "description": "income_tax + class4 + cgt." },
+                        "tax_paid": { "type": "array", "items": { "type": "object", "description": "key, label, amount: PAYE per employer, tax deducted at source, payments on account paid." } },
+                        "total_paid": { "type": "string" },
+                        "balance": { "type": "string", "description": "total_liability - total_paid. Positive: due. Negative: a refund." },
+                        "outcome": { "type": "string", "enum": ["due", "refund", "nil"] },
+                        "balance_due_by": { "type": "string", "format": "date", "description": "31 January after the year ends. Present only when a balance is due." },
+                        "payments_on_account": { "type": "object", "description": "required, relevant_amount, each, due_dates, reason. Information only: not part of the balance." },
+                        "student_loan": { "type": "object", "description": "deducted_by_employer, postgraduate_deducted_by_employer, note. Information only." },
+                        "parameters": { "type": "array", "items": { "type": "object", "description": "key, label, amount? or rate?: the statutory parameters used." } },
+                        "steps": { "type": "array", "items": { "type": "object", "description": "key, label, amount?, detail?, kind (income|subtotal|deduction|tax|total|info)." } },
+                        "warnings": { "type": "array", "items": { "type": "string" } }
+                    }
+                },
                 "InterestSummary": {
                     "type": "object",
                     "required": ["taxable_total", "non_taxable_total", "by_account"],
@@ -1732,9 +1794,30 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                 }
             }
         },
+        "/api/tax/liability/{tax_year}": {
+            "get": {
+                "summary": "UK tax liability for one profile and tax year",
+                "description": concat!(
+                    "Computes the whole bill: income tax, Class 4 NIC and CGT, less tax already paid, with ",
+                    "every step of the working. Rates and allowances come from the year's `income` entries in ",
+                    "`/api/tax-config`; a year missing any of them is refused with `tax_config_incomplete`. ",
+                    "PAYE comes from the payslip records (a P60 that disagrees adds a warning, not a figure). ",
+                    "The CGT headroom is derived from the income here rather than read from `/api/tax-inputs`. ",
+                    "Student loan deductions and payments on account are shown for information."
+                ),
+                "parameters": [
+                    { "name": "tax_year", "in": "path", "required": true, "schema": { "type": "string" }, "description": "UK tax year as `YYYY-YY`." },
+                    { "name": "profile_id", "in": "query", "required": true, "schema": { "type": "string" }, "description": "The taxpayer profile." }
+                ],
+                "responses": {
+                    "200": { "description": "The computed liability.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaxLiability" } } } },
+                    "400": { "description": "tax_year is not in YYYY-YY form (invalid_tax_year), profile_id is missing (missing_profile_id) or unknown (profile_not_found), or the year has no complete income tax parameters (tax_config_incomplete).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+                }
+            }
+        },
         "/api/tax-config": {
             "get": {
-                "summary": "Statutory tax configuration (annual exempt amounts and CGT rate bands)",
+                "summary": "Statutory tax configuration (CGT annual exempt amounts and rate bands, income tax parameters)",
                 "description": concat!(
                     "The law: identical for every UK user and changed only by a Budget. Served separately ",
                     "from `/api/tax-inputs` (the taxpayer's own situation) for that reason — reseeding ",
@@ -1744,7 +1827,9 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                     "each, because the Autumn Budget 2024 raised CGT on shares from 10%/20% to 18%/24% for ",
                     "disposals on or after 30 October 2024. That is modelled as ordinary rows with adjacent ",
                     "inclusive date ranges, not a special case, so a future Budget needs a row rather than ",
-                    "a code change. `rate` is a decimal fraction: 24% is 0.24."
+                    "a code change. `rate` is a decimal fraction: 24% is 0.24. Entries of `kind` `income` ",
+                    "carry the income tax and National Insurance parameters the tax liability reads, one ",
+                    "entry per key per year, with the key in `rate_kind` and the value in `amount` or `rate`."
                 ),
                 "parameters": [
                     {
@@ -1776,11 +1861,14 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
             "put": {
                 "summary": "Replace the statutory configuration for one tax year",
                 "description": concat!(
-                    "Replaces the complete entry set for the named year rather than merging into it. The ",
-                    "entries for a year are a set that must tile it: a partial update could leave a gap ",
-                    "between two rate bands, and a disposal falling in that gap would have no rate to be ",
-                    "charged at. Rates are validated as fractions between 0 and 1, so sending 24 instead of ",
-                    "0.24 is rejected rather than computing a bill 100x too large."
+                    "Replaces the entries of each family present in the payload for the named year rather ",
+                    "than merging into it. There are two families: CGT (`aea` and `rate`) and income tax ",
+                    "(`income`); a payload carrying one family leaves the other untouched, and an empty ",
+                    "`entries` list clears the whole year. The entries of a family are a set that must tile ",
+                    "the year: a partial update could leave a gap between two rate bands, and a disposal ",
+                    "falling in that gap would have no rate to be charged at. Rates are validated as ",
+                    "fractions between 0 and 1, so sending 24 instead of 0.24 is rejected rather than ",
+                    "computing a bill 100x too large."
                 ),
                 "requestBody": {
                     "required": true,
@@ -1859,7 +1947,9 @@ pub async fn openapi_spec() -> Result<Json<Value>, AppError> {
                 "description": concat!(
                     "Every field is optional and an absent key leaves the stored value alone, so a request ",
                     "that only toggles the AEA will not silently zero the brought-forward losses and change ",
-                    "the tax due without saying so. `brought_forward_losses` is user-entered, never computed: ",
+                    "the tax due without saying so. `tax_deducted_at_source` (tax withheld on interest or ",
+                    "other income) and `payments_on_account_paid` are user-entered and reduce the balance in ",
+                    "the tax liability. `brought_forward_losses` is user-entered, never computed: ",
                     "a derived figure may be offered as a prefill, but it can only ever overstate, because a ",
                     "UK capital loss carries forward only if it was claimed within four years of the end of ",
                     "the year it arose and only the excess after that year's own gains carries at all — ",

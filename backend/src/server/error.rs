@@ -142,7 +142,7 @@ impl AppError {
         }
     }
 
-    fn message(&self) -> String {
+    pub fn message(&self) -> String {
         match self {
             Self::NotFound(m) | Self::Unauthorized(m) => m.clone(),
             Self::BadRequest { message, .. }

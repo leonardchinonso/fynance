@@ -28,7 +28,9 @@ use crate::cgt::engine::{Reporting, disposal_day_of, run_cgt_engine};
 use crate::cgt::guards::{
     check_required_currencies, check_single_currency_per_symbol, check_single_owner_accounts,
 };
-use crate::cgt::models::{CapitalGainsResponse, CgtSummary, S104PoolState, SymbolSummary};
+use crate::cgt::models::{
+    CapitalGainsResponse, CgtRealizedEvent, CgtSummary, S104PoolState, SymbolSummary,
+};
 use crate::cgt::transfers::{Ledger, Ownership};
 use crate::model::{Account, AccountType, DerivedBroughtForwardLosses};
 use crate::server::error::AppError;
@@ -281,6 +283,69 @@ pub async fn get_brought_forward_losses(
     ))
 }
 
+/// Reduce realized events to the date and gain the tax computation needs.
+fn to_disposals(events: &[CgtRealizedEvent]) -> Result<Vec<DisposalForTax>, AppError> {
+    events
+        .iter()
+        .map(|e| {
+            let day = disposal_day_of(&e.disposal_date);
+            NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+                .map(|disposal_date| DisposalForTax {
+                    disposal_date,
+                    gain_loss: e.gain_loss,
+                })
+                .map_err(|_| {
+                    AppError::bad_request(
+                        format!("unparseable disposal date {:?}", e.disposal_date),
+                        "invalid_disposal_date",
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The realized disposals of one profile between `start` and `end`, for the
+/// tax liability. Runs the same pre-flight guards and engine as the report, so
+/// a refusal (missing FX rate, joint account, uncovered disposal) is the same
+/// refusal. Takes the caller's `db` so the request locks once.
+pub fn disposals_for_profile(
+    db: &crate::storage::Db,
+    profile_id: &str,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Result<Vec<DisposalForTax>, AppError> {
+    let accounts = db.get_accounts(None)?;
+    let excluded_accounts: HashSet<String> = accounts
+        .iter()
+        .filter(|a| {
+            matches!(
+                a.account_type,
+                AccountType::InvestmentIsa | AccountType::Pension
+            )
+        })
+        .map(|a| a.id.clone())
+        .collect();
+    let scope = report_scope(&accounts, None, Some(profile_id));
+    let ledger = load_ledger(db, &accounts, scope, None, &excluded_accounts)?;
+
+    let fx = FxRateMap::new(db.get_currencies()?)?;
+    let historical = db.get_exchange_rates_for_quote(fx.preferred())?;
+    let fx = fx.with_historical(historical);
+
+    check_required_currencies(&ledger.events, &fx)?;
+    check_single_owner_accounts(&accounts, &ledger.events, &excluded_accounts, None)?;
+    check_single_currency_per_symbol(&ledger.events)?;
+    let report = run_cgt_engine(
+        &ledger,
+        None,
+        Some(start),
+        Some(end),
+        Reporting::Disposals,
+        &fx,
+    )?;
+    to_disposals(&report.realized_events)
+}
+
 // ── Capital Gains Tax calculation endpoint ───────────────────────────────────
 
 pub async fn get_capital_gains(
@@ -457,24 +522,7 @@ pub async fn get_capital_gains(
             (entries, inputs)
         };
 
-        let disposals: Vec<DisposalForTax> = response
-            .realized_events
-            .iter()
-            .map(|e| {
-                let day = disposal_day_of(&e.disposal_date);
-                NaiveDate::parse_from_str(&day, "%Y-%m-%d")
-                    .map(|disposal_date| DisposalForTax {
-                        disposal_date,
-                        gain_loss: e.gain_loss,
-                    })
-                    .map_err(|_| {
-                        AppError::bad_request(
-                            format!("unparseable disposal date {:?}", e.disposal_date),
-                            "invalid_disposal_date",
-                        )
-                    })
-            })
-            .collect::<Result<_, _>>()?;
+        let disposals = to_disposals(&response.realized_events)?;
 
         let computed = compute_tax(tax_year, &disposals, &entries, &inputs)
             .map_err(|e| AppError::bad_request(e.to_string(), "tax_computation_failed"))?;

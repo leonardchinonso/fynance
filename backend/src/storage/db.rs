@@ -10798,6 +10798,37 @@ mod tax_storage_tests {
         assert_eq!(older_aea.amount, Some(d("6000")));
     }
 
+    /// Every income-tax parameter is seeded for every year the app ships, with
+    /// the values that changed between years.
+    #[test]
+    fn seeds_the_income_tax_parameters_for_each_year() {
+        let (db, _f) = test_db();
+        for year in ["2023-24", "2024-25", "2025-26", "2026-27"] {
+            let entries = db.get_tax_config(year).expect("read");
+            assert!(
+                crate::liability::params::IncomeTaxParams::resolve(&entries).is_ok(),
+                "{year} has every income parameter"
+            );
+        }
+        let param = |year: &str, key: &str| {
+            let e = db.get_tax_config(year).expect("read");
+            let row = e
+                .iter()
+                .find(|e| e.kind == "income" && e.rate_kind == key)
+                .unwrap_or_else(|| panic!("{year} {key}"))
+                .clone();
+            row.amount.or(row.rate).expect("a value")
+        };
+        assert_eq!(param("2023-24", "dividend_allowance"), d("1000"));
+        assert_eq!(param("2024-25", "dividend_allowance"), d("500"));
+        assert_eq!(param("2025-26", "dividend_ordinary_rate"), d("0.0875"));
+        assert_eq!(param("2026-27", "dividend_ordinary_rate"), d("0.1075"));
+        assert_eq!(param("2026-27", "dividend_upper_rate"), d("0.3575"));
+        assert_eq!(param("2023-24", "class4_main_rate"), d("0.09"));
+        assert_eq!(param("2024-25", "class4_main_rate"), d("0.06"));
+        assert_eq!(param("2025-26", "personal_allowance"), d("12570"));
+    }
+
     /// A user's edit to the statutory table must survive a restart. The seed runs
     /// on every open, so this is the property that stops it clobbering their work.
     #[test]
