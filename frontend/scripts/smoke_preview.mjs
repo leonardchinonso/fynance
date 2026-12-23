@@ -22,6 +22,284 @@ async function shot(page, name) {
   await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: true })
 }
 
+// View state in the URL: each section drives a control, checks the URL gained
+// (or dropped) its param, then proves a reload, Back/Forward or a cold deep link
+// lands on the same view. Failures are collected per section so one broken param
+// does not hide the others; main() fails the run when any were collected.
+const viewStateFailures = []
+const YEAR_TEXT = /^\s*\d{4}-\d{2}\s*$/
+const TAX_YEAR = "2024-25"
+// The mock's profile ids are their lowercased names; each owns one employer.
+const EMPLOYER_OF = { Alex: "Employer A", Sam: "Employer B" }
+
+function paramOf(page, name) {
+  return new URL(page.url()).searchParams.get(name)
+}
+
+async function waitParam(page, name, want) {
+  try {
+    await page.waitForURL((url) => url.searchParams.get(name) === want, { timeout: 5000 })
+  } catch {
+    throw new Error(`expected ?${name}=${want ?? "(absent)"}, URL is ${page.url()}`)
+  }
+}
+
+async function viewStateSection(page, label, name, run) {
+  try {
+    await run()
+    console.log(`[${label}] view state, ${name}: OK`)
+  } catch (err) {
+    const message = `[${label}] view state, ${name}: FAILED: ${String(err.message).split("\n")[0]}`
+    console.log(message)
+    viewStateFailures.push(message)
+    await shot(page, `preview_${label}_15_FAILED_${name.replace(/\W+/g, "_")}`).catch(() => {})
+  }
+}
+
+async function withColdPage(ctx, url, run) {
+  const cold = await ctx.newPage()
+  try {
+    await cold.goto(url, { waitUntil: "domcontentloaded" })
+    await run(cold)
+  } finally {
+    await cold.close()
+  }
+}
+
+const mainOf = (page) => page.getByRole("main")
+// The trigger whose visible label is `text` (a string matches the whole label).
+const triggerReading = (page, text) =>
+  mainOf(page)
+    .locator("[data-slot='select-trigger']")
+    .filter({ has: page.getByText(text, typeof text === "string" ? { exact: true } : undefined) })
+    .first()
+const labelOf = async (trigger) => (await trigger.locator("span").first().innerText()).trim()
+
+async function openTaxPage(page) {
+  await page.evaluate(() => localStorage.removeItem("fynance-profile"))
+  await page.goto(`${BASE}/reports/tax`, { waitUntil: "domcontentloaded" })
+  await page.getByRole("heading", { name: /^tax$/i }).waitFor({ timeout: 15000 })
+}
+
+async function pickTaxYear(page, optionName) {
+  await triggerReading(page, YEAR_TEXT).click()
+  await page.getByRole("option", { name: optionName, exact: true }).click()
+}
+
+async function checkTaxYear(ctx, page, label) {
+  await openTaxPage(page)
+  const currentYear = await labelOf(triggerReading(page, YEAR_TEXT))
+  if (currentYear === TAX_YEAR) throw new Error(`the current tax year is ${TAX_YEAR}; pick another target year`)
+  if (paramOf(page, "year") !== null) throw new Error(`current tax year should leave ?year= out, URL is ${page.url()}`)
+
+  await pickTaxYear(page, TAX_YEAR)
+  await waitParam(page, "year", TAX_YEAR)
+  await triggerReading(page, TAX_YEAR).waitFor({ timeout: 5000 })
+  await shot(page, `preview_${label}_15a_tax_year_picked`)
+
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await triggerReading(page, TAX_YEAR).waitFor({ timeout: 15000 })
+  await page.getByText("2024-04-06 to 2025-04-05").waitFor({ timeout: 5000 })
+  await waitParam(page, "year", TAX_YEAR)
+  await shot(page, `preview_${label}_15b_tax_year_reloaded`)
+
+  await withColdPage(ctx, `${BASE}/reports/tax?year=${TAX_YEAR}`, async (cold) => {
+    await triggerReading(cold, TAX_YEAR).waitFor({ timeout: 15000 })
+    await cold.getByText("2024-04-06 to 2025-04-05").waitFor({ timeout: 5000 })
+  })
+
+  await page.goBack()
+  await waitParam(page, "year", null)
+  await triggerReading(page, currentYear).waitFor({ timeout: 15000 })
+  await page.goForward()
+  await waitParam(page, "year", TAX_YEAR)
+  await triggerReading(page, TAX_YEAR).waitFor({ timeout: 15000 })
+
+  await pickTaxYear(page, `${currentYear} (current)`)
+  await waitParam(page, "year", null)
+  await triggerReading(page, currentYear).waitFor({ timeout: 5000 })
+}
+
+async function checkTaxProfile(page, label) {
+  await openTaxPage(page)
+  const profileTrigger = () => mainOf(page).getByRole("combobox", { name: /taxpayer profile/i })
+  await profileTrigger().waitFor({ timeout: 15000 })
+  const first = await labelOf(profileTrigger())
+  const other = first === "Sam" ? "Alex" : "Sam"
+  if (paramOf(page, "profile") !== null) throw new Error(`no profile picked yet, URL is ${page.url()}`)
+
+  await profileTrigger().click()
+  await page.getByRole("option", { name: other, exact: true }).click()
+  await waitParam(page, "profile", other.toLowerCase())
+  await page.getByText(EMPLOYER_OF[other]).first().waitFor({ timeout: 10000 })
+  await shot(page, `preview_${label}_15c_tax_profile_picked`)
+
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await profileTrigger().filter({ hasText: other }).waitFor({ timeout: 15000 })
+  await page.getByText(EMPLOYER_OF[other]).first().waitFor({ timeout: 15000 })
+  await waitParam(page, "profile", other.toLowerCase())
+
+  // Year and profile are separate params; picking one must not wipe the other.
+  await pickTaxYear(page, TAX_YEAR)
+  await waitParam(page, "year", TAX_YEAR)
+  await waitParam(page, "profile", other.toLowerCase())
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await triggerReading(page, TAX_YEAR).waitFor({ timeout: 15000 })
+  await profileTrigger().filter({ hasText: other }).waitFor({ timeout: 15000 })
+  await shot(page, `preview_${label}_15d_tax_year_and_profile_reloaded`)
+}
+
+async function checkTaxEditor(ctx, page, label) {
+  await openTaxPage(page)
+  const dialog = page.getByRole("dialog")
+  const openSourceEditor = async () => {
+    await page.getByRole("button", { name: "Add income source", exact: true }).first().click()
+    await waitParam(page, "edit", "source/new")
+    await dialog.getByText("Add income source").first().waitFor({ timeout: 5000 })
+  }
+
+  await openSourceEditor()
+  await shot(page, `preview_${label}_15e_tax_editor_open`)
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await dialog.getByText("Add income source").first().waitFor({ timeout: 15000 })
+  await waitParam(page, "edit", "source/new")
+  await shot(page, `preview_${label}_15f_tax_editor_reloaded`)
+
+  await page.goBack()
+  await waitParam(page, "edit", null)
+  await dialog.waitFor({ state: "hidden", timeout: 5000 })
+
+  await openSourceEditor()
+  await dialog.getByRole("button", { name: /^cancel$/i }).click()
+  await waitParam(page, "edit", null)
+  await dialog.waitFor({ state: "hidden", timeout: 5000 })
+
+  await withColdPage(ctx, `${BASE}/reports/tax?edit=check/mock_src_employer_a`, async (cold) => {
+    await cold.getByRole("dialog").getByText(/for Employer A/).waitFor({ timeout: 15000 })
+    await cold.keyboard.press("Escape")
+    await waitParam(cold, "edit", null)
+  })
+
+  await withColdPage(ctx, `${BASE}/reports/tax?edit=record/no_such_source/new`, async (cold) => {
+    await cold.getByRole("heading", { name: /^tax$/i }).waitFor({ timeout: 15000 })
+    await waitParam(cold, "edit", null)
+    if ((await cold.getByRole("dialog").count()) !== 0) throw new Error("a dialog opened for an unknown source")
+  })
+}
+
+async function checkDocumentsFilters(page, label) {
+  const monzo = "monzo_may_2026.csv"
+  const orphan = "t212_positions_draft.csv"
+  const firstRow = page.locator("tbody tr").first()
+  const search = page.getByPlaceholder("Search documents...")
+
+  await page.goto(`${BASE}/reports/documents`, { waitUntil: "domcontentloaded" })
+  await page.getByText(monzo).waitFor({ timeout: 15000 })
+
+  // Ascending is the File column's natural direction, so only `sort` is written.
+  await page.getByRole("button", { name: "Sort by File" }).click()
+  await waitParam(page, "sort", "file")
+  if (paramOf(page, "dir") !== null) throw new Error(`file ascending should leave ?dir= out, URL is ${page.url()}`)
+  await page.getByRole("button", { name: "Sort by File" }).click()
+  await waitParam(page, "dir", "desc")
+  await firstRow.filter({ hasText: orphan }).waitFor({ timeout: 5000 })
+
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await firstRow.filter({ hasText: orphan }).waitFor({ timeout: 15000 })
+  await waitParam(page, "sort", "file")
+  await waitParam(page, "dir", "desc")
+
+  await triggerReading(page, /^\s*All\s*$/).click()
+  await page.getByRole("option", { name: "Orphaned only", exact: true }).click()
+  await waitParam(page, "state", "orphaned")
+  await shot(page, `preview_${label}_15g_documents_filtered`)
+
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await triggerReading(page, "Orphaned only").waitFor({ timeout: 15000 })
+  await page.getByText(orphan).waitFor({ timeout: 15000 })
+  if ((await page.getByText(monzo).count()) !== 0) throw new Error("reload lost the orphaned filter: the linked file is listed")
+  await waitParam(page, "sort", "file")
+  await waitParam(page, "dir", "desc")
+  await shot(page, `preview_${label}_15h_documents_filtered_reloaded`)
+
+  await page.goBack()
+  await waitParam(page, "state", null)
+  await page.getByText(monzo).waitFor({ timeout: 15000 })
+  await waitParam(page, "dir", "desc")
+
+  await search.fill("monzo")
+  await waitParam(page, "q", "monzo")
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await page.getByText(monzo).waitFor({ timeout: 15000 })
+  if ((await search.inputValue()) !== "monzo") throw new Error("reload lost the search text in the box")
+  if ((await page.getByText(orphan).count()) !== 0) throw new Error("reload lost the search: the other file is listed")
+  await shot(page, `preview_${label}_15i_documents_search_reloaded`)
+
+  await page.getByRole("button", { name: /^clear filters$/i }).click()
+  await waitParam(page, "q", null)
+  await page.getByText(orphan).waitFor({ timeout: 5000 })
+  if ((await search.inputValue()) !== "") throw new Error("Clear filters left text in the search box")
+}
+
+async function checkCgtPeriod(ctx, page, label) {
+  const anyPeriod = /Tax Year|Custom range|As at a date/
+
+  await page.goto(`${BASE}/reports/cgt`, { waitUntil: "domcontentloaded" })
+  await page.getByRole("heading", { name: /capital gains tax report/i }).waitFor({ timeout: 15000 })
+  const defaultLabel = await labelOf(triggerReading(page, anyPeriod))
+  if (paramOf(page, "period") !== null) throw new Error(`default period should leave ?period= out, URL is ${page.url()}`)
+  const target = defaultLabel.startsWith("2023-24") ? "2022-23" : "2023-24"
+
+  await triggerReading(page, anyPeriod).click()
+  await page.getByRole("option", { name: `${target} Tax Year`, exact: true }).click()
+  await waitParam(page, "period", target)
+  await triggerReading(page, `${target} Tax Year`).waitFor({ timeout: 5000 })
+  await shot(page, `preview_${label}_15j_cgt_period_picked`)
+
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await triggerReading(page, `${target} Tax Year`).waitFor({ timeout: 15000 })
+  await waitParam(page, "period", target)
+  await shot(page, `preview_${label}_15k_cgt_period_reloaded`)
+
+  await page.goBack()
+  await waitParam(page, "period", null)
+  await triggerReading(page, defaultLabel).waitFor({ timeout: 15000 })
+
+  await withColdPage(ctx, `${BASE}/reports/cgt?period=custom&start=2024-06-01&end=2024-09-30`, async (cold) => {
+    await triggerReading(cold, "Custom range").waitFor({ timeout: 15000 })
+    await cold.getByText("2024-06-01").waitFor({ timeout: 5000 })
+    await cold.getByText("2024-09-30").waitFor({ timeout: 5000 })
+  })
+}
+
+async function checkTaxImportProfile(page, label) {
+  const profileSelect = () => mainOf(page).getByRole("combobox", { name: /^profile$/i })
+
+  await page.goto(`${BASE}/import/tax`, { waitUntil: "domcontentloaded" })
+  await profileSelect().waitFor({ timeout: 15000 })
+  if (paramOf(page, "profile") !== null) throw new Error(`no profile picked yet, URL is ${page.url()}`)
+
+  await profileSelect().click()
+  await page.getByRole("option", { name: "Sam", exact: true }).click()
+  await waitParam(page, "profile", "sam")
+  await mainOf(page).getByText(/drop files here/i).waitFor({ timeout: 5000 })
+  await shot(page, `preview_${label}_15l_tax_import_profile_picked`)
+
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await mainOf(page).getByText(/drop files here/i).waitFor({ timeout: 15000 })
+  await mainOf(page).getByRole("combobox").filter({ hasText: "Sam" }).waitFor({ timeout: 5000 })
+  await waitParam(page, "profile", "sam")
+}
+
+async function checkViewStateSurvivesRefresh(ctx, page, label) {
+  await viewStateSection(page, label, "tax year", () => checkTaxYear(ctx, page, label))
+  await viewStateSection(page, label, "tax profile", () => checkTaxProfile(page, label))
+  await viewStateSection(page, label, "tax editor dialog", () => checkTaxEditor(ctx, page, label))
+  await viewStateSection(page, label, "documents filters", () => checkDocumentsFilters(page, label))
+  await viewStateSection(page, label, "cgt period", () => checkCgtPeriod(ctx, page, label))
+  await viewStateSection(page, label, "tax import profile", () => checkTaxImportProfile(page, label))
+}
+
 async function runView(browser, view) {
   const label = `${view.name}_${view.theme}`
   const ctx = await browser.newContext({
@@ -476,6 +754,9 @@ async function runView(browser, view) {
   })
   await shot(page, `preview_${label}_13b_investments_history`)
 
+  // 15. View state survives a refresh (plan 31): year, profile, editor dialog, filters, period.
+  await checkViewStateSurvivesRefresh(ctx, page, label)
+
   await ctx.close()
   console.log(`[${label}] OK`)
 }
@@ -516,6 +797,11 @@ async function main() {
     await checkSystemTheme(browser, { width: 1440, height: 900 }, "desktop")
   } finally {
     await browser.close()
+  }
+  if (viewStateFailures.length > 0) {
+    console.error(`smoke test failed: ${viewStateFailures.length} view-state section(s) failed`)
+    for (const failure of viewStateFailures) console.error(failure)
+    process.exit(1)
   }
 }
 
