@@ -126,6 +126,8 @@ pub enum CategoryType {
     InternalTransfer,
     DonationTaxable,
     DonationNonTaxable,
+    DividendTaxable,
+    DividendNonTaxable,
 }
 
 impl CategoryType {
@@ -139,6 +141,8 @@ impl CategoryType {
             Self::InternalTransfer => "internal_transfer",
             Self::DonationTaxable => "donation_taxable",
             Self::DonationNonTaxable => "donation_non_taxable",
+            Self::DividendTaxable => "dividend_taxable",
+            Self::DividendNonTaxable => "dividend_non_taxable",
         }
     }
 
@@ -153,6 +157,8 @@ impl CategoryType {
             Self::InternalTransfer => "Internal transfer",
             Self::DonationTaxable => "Donation (taxable)",
             Self::DonationNonTaxable => "Donation (non-taxable)",
+            Self::DividendTaxable => "Dividend (taxable)",
+            Self::DividendNonTaxable => "Dividend (non-taxable)",
         }
     }
 
@@ -166,6 +172,8 @@ impl CategoryType {
             "internal_transfer" => Some(Self::InternalTransfer),
             "donation_taxable" => Some(Self::DonationTaxable),
             "donation_non_taxable" => Some(Self::DonationNonTaxable),
+            "dividend_taxable" => Some(Self::DividendTaxable),
+            "dividend_non_taxable" => Some(Self::DividendNonTaxable),
             _ => None,
         }
     }
@@ -180,6 +188,8 @@ impl CategoryType {
         Self::InternalTransfer,
         Self::DonationTaxable,
         Self::DonationNonTaxable,
+        Self::DividendTaxable,
+        Self::DividendNonTaxable,
     ];
 
     /// Types summed into the portfolio card's "Income" headline.
@@ -683,6 +693,15 @@ pub struct TaxInputs {
     /// Whether to apply the Annual Exempt Amount at all. Claiming it is
     /// optional and occasionally not worth doing.
     pub aea_claimed: bool,
+    /// Tax already withheld at source on interest or other income, entered by
+    /// the user; PAYE is read from payslips instead.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    #[ts(type = "string")]
+    pub tax_deducted_at_source: Decimal,
+    /// Payments on account already made towards this tax year's bill.
+    #[serde(with = "rust_decimal::serde::str", default)]
+    #[ts(type = "string")]
+    pub payments_on_account_paid: Decimal,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
@@ -699,6 +718,12 @@ pub struct PutTaxInputsPayload {
     pub allowable_income_remaining: Option<Decimal>,
     #[serde(default)]
     pub aea_claimed: Option<bool>,
+    #[serde(with = "rust_decimal::serde::str_option", default)]
+    #[ts(optional, type = "string | null")]
+    pub tax_deducted_at_source: Option<Decimal>,
+    #[serde(with = "rust_decimal::serde::str_option", default)]
+    #[ts(optional, type = "string | null")]
+    pub payments_on_account_paid: Option<Decimal>,
 }
 
 /// A *suggested* brought-forward loss figure, derived from prior-year losses

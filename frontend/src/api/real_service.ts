@@ -102,6 +102,7 @@ import type { PatchInvestmentEventBody } from "@/bindings/PatchInvestmentEventBo
 import type { S104PoolState } from "@/bindings/S104PoolState"
 import type { CapitalGainsResponse } from "@/bindings/CapitalGainsResponse"
 import type { TaxInputs } from "@/bindings/TaxInputs"
+import type { TaxLiability } from "@/bindings/TaxLiability"
 import type { DerivedBroughtForwardLosses } from "@/bindings/DerivedBroughtForwardLosses"
 import type { PutTaxInputsPayload } from "@/bindings/PutTaxInputsPayload"
 import type { ExchangeRate } from "@/bindings/ExchangeRate"
@@ -700,6 +701,12 @@ export class RealApiService implements ApiService {
 
   async getTaxSummary(taxYear: string, profileId: string): Promise<TaxYearSummary> {
     return get<TaxYearSummary>(`${BASE}/tax/summary/${encodeURIComponent(taxYear)}`, {
+      profile_id: profileId,
+    })
+  }
+
+  async getTaxLiability(taxYear: string, profileId: string): Promise<TaxLiability> {
+    return get<TaxLiability>(`${BASE}/tax/liability/${encodeURIComponent(taxYear)}`, {
       profile_id: profileId,
     })
   }

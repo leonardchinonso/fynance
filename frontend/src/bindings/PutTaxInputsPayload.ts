@@ -3,4 +3,4 @@
 /**
  * Request body for PUT /api/tax-inputs/:profile_id/:tax_year.
  */
-export type PutTaxInputsPayload = { brought_forward_losses: string | null, allowable_income_remaining: string | null, aea_claimed: boolean | null, };
+export type PutTaxInputsPayload = { brought_forward_losses: string | null, allowable_income_remaining: string | null, aea_claimed: boolean | null, tax_deducted_at_source?: string | null, payments_on_account_paid?: string | null, };

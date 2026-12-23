@@ -5703,19 +5703,37 @@ impl Db {
         Ok(rows)
     }
 
-    /// Replace the whole entry set for one tax year, in a transaction.
+    /// Replace the entries of each family present in `entries` for one tax
+    /// year, in a transaction. An empty `entries` clears the whole year.
     ///
     /// Delete-then-insert rather than upsert because the entries for a year are
     /// a set that must tile it. Upserting row-by-row could leave a stale band
     /// behind after an edit that splits or merges periods, and a disposal
-    /// falling in the resulting gap would be taxed at no rate at all.
+    /// falling in the resulting gap would be taxed at no rate at all. Families
+    /// are replaced independently (CGT: `aea` and `rate`; income tax:
+    /// `income`) so a payload carrying one never deletes the other's rows.
     pub fn put_tax_config(&self, tax_year: &str, entries: &[TaxConfigEntry]) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        tx.execute(
-            "DELETE FROM tax_config WHERE tax_year = ?1",
-            params![tax_year],
-        )?;
+        if entries.is_empty() {
+            tx.execute(
+                "DELETE FROM tax_config WHERE tax_year = ?1",
+                params![tax_year],
+            )?;
+        } else {
+            if entries.iter().any(|e| e.kind != "income") {
+                tx.execute(
+                    "DELETE FROM tax_config WHERE tax_year = ?1 AND kind != 'income'",
+                    params![tax_year],
+                )?;
+            }
+            if entries.iter().any(|e| e.kind == "income") {
+                tx.execute(
+                    "DELETE FROM tax_config WHERE tax_year = ?1 AND kind = 'income'",
+                    params![tax_year],
+                )?;
+            }
+        }
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO tax_config
@@ -5751,7 +5769,8 @@ impl Db {
             .conn
             .query_row(
                 "SELECT profile_id, tax_year, brought_forward_losses,
-                        allowable_income_remaining, aea_claimed, updated_at
+                        allowable_income_remaining, aea_claimed, updated_at,
+                        tax_deducted_at_source, payments_on_account_paid
                  FROM tax_inputs WHERE profile_id = ?1 AND tax_year = ?2",
                 params![profile_id, tax_year],
                 row_to_tax_inputs,
@@ -5764,6 +5783,8 @@ impl Db {
             brought_forward_losses: Decimal::ZERO,
             allowable_income_remaining: Decimal::ZERO,
             aea_claimed: true,
+            tax_deducted_at_source: Decimal::ZERO,
+            payments_on_account_paid: Decimal::ZERO,
             updated_at: None,
         }))
     }
@@ -5774,13 +5795,16 @@ impl Db {
         self.conn.execute(
             "INSERT INTO tax_inputs
                  (profile_id, tax_year, brought_forward_losses,
-                  allowable_income_remaining, aea_claimed, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                  allowable_income_remaining, aea_claimed, updated_at,
+                  tax_deducted_at_source, payments_on_account_paid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(profile_id, tax_year) DO UPDATE SET
                  brought_forward_losses     = excluded.brought_forward_losses,
                  allowable_income_remaining = excluded.allowable_income_remaining,
                  aea_claimed                = excluded.aea_claimed,
-                 updated_at                 = excluded.updated_at",
+                 updated_at                 = excluded.updated_at,
+                 tax_deducted_at_source     = excluded.tax_deducted_at_source,
+                 payments_on_account_paid   = excluded.payments_on_account_paid",
             params![
                 inputs.profile_id,
                 inputs.tax_year,
@@ -5788,6 +5812,8 @@ impl Db {
                 inputs.allowable_income_remaining.to_string(),
                 i64::from(inputs.aea_claimed),
                 now,
+                inputs.tax_deducted_at_source.to_string(),
+                inputs.payments_on_account_paid.to_string(),
             ],
         )?;
         Ok(())
@@ -5937,6 +5963,8 @@ fn row_to_tax_config_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaxConfi
 fn row_to_tax_inputs(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaxInputs> {
     let bfl: String = row.get(2)?;
     let air: String = row.get(3)?;
+    let at_source: String = row.get(6)?;
+    let on_account: String = row.get(7)?;
     Ok(TaxInputs {
         profile_id: row.get(0)?,
         tax_year: row.get(1)?,
@@ -5947,6 +5975,16 @@ fn row_to_tax_inputs(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaxInputs> {
             &air,
         )?,
         aea_claimed: row.get::<_, i64>(4)? != 0,
+        tax_deducted_at_source: parse_decimal_column(
+            6,
+            "tax_inputs.tax_deducted_at_source",
+            &at_source,
+        )?,
+        payments_on_account_paid: parse_decimal_column(
+            7,
+            "tax_inputs.payments_on_account_paid",
+            &on_account,
+        )?,
         updated_at: row.get(5)?,
     })
 }
@@ -6989,6 +7027,17 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
          WHERE investment_event_id IS NOT NULL
            AND investment_event_id IN (SELECT id FROM investments)",
     )?;
+
+    // ── 21. Tax liability inputs (plan 32) ──
+    // Tax withheld at source and payments on account, entered by the user.
+    for col in ["tax_deducted_at_source", "payments_on_account_paid"] {
+        let probe = format!("SELECT {col} FROM tax_inputs LIMIT 0");
+        if conn.prepare(&probe).is_err() {
+            conn.execute_batch(&format!(
+                "ALTER TABLE tax_inputs ADD COLUMN {col} TEXT NOT NULL DEFAULT '0'"
+            ))?;
+        }
+    }
 
     Ok(())
 }
@@ -10749,6 +10798,37 @@ mod tax_storage_tests {
         assert_eq!(older_aea.amount, Some(d("6000")));
     }
 
+    /// Every income-tax parameter is seeded for every year the app ships, with
+    /// the values that changed between years.
+    #[test]
+    fn seeds_the_income_tax_parameters_for_each_year() {
+        let (db, _f) = test_db();
+        for year in ["2023-24", "2024-25", "2025-26", "2026-27"] {
+            let entries = db.get_tax_config(year).expect("read");
+            assert!(
+                crate::liability::params::IncomeTaxParams::resolve(&entries).is_ok(),
+                "{year} has every income parameter"
+            );
+        }
+        let param = |year: &str, key: &str| {
+            let e = db.get_tax_config(year).expect("read");
+            let row = e
+                .iter()
+                .find(|e| e.kind == "income" && e.rate_kind == key)
+                .unwrap_or_else(|| panic!("{year} {key}"))
+                .clone();
+            row.amount.or(row.rate).expect("a value")
+        };
+        assert_eq!(param("2023-24", "dividend_allowance"), d("1000"));
+        assert_eq!(param("2024-25", "dividend_allowance"), d("500"));
+        assert_eq!(param("2025-26", "dividend_ordinary_rate"), d("0.0875"));
+        assert_eq!(param("2026-27", "dividend_ordinary_rate"), d("0.1075"));
+        assert_eq!(param("2026-27", "dividend_upper_rate"), d("0.3575"));
+        assert_eq!(param("2023-24", "class4_main_rate"), d("0.09"));
+        assert_eq!(param("2024-25", "class4_main_rate"), d("0.06"));
+        assert_eq!(param("2025-26", "personal_allowance"), d("12570"));
+    }
+
     /// A user's edit to the statutory table must survive a restart. The seed runs
     /// on every open, so this is the property that stops it clobbering their work.
     #[test]
@@ -10787,7 +10867,10 @@ mod tax_storage_tests {
     #[test]
     fn putting_config_replaces_the_year_rather_than_merging() {
         let (db, _f) = test_db();
-        assert_eq!(db.get_tax_config("2024-25").expect("seeded").len(), 5);
+        let seeded = db.get_tax_config("2024-25").expect("seeded");
+        assert_eq!(seeded.iter().filter(|e| e.kind != "income").count(), 5);
+        let income_rows = seeded.iter().filter(|e| e.kind == "income").count();
+        assert!(income_rows > 0, "income parameters are seeded");
 
         let replacement = vec![TaxConfigEntry {
             tax_year: "2024-25".to_string(),
@@ -10802,8 +10885,18 @@ mod tax_storage_tests {
         db.put_tax_config("2024-25", &replacement).expect("write");
 
         let entries = db.get_tax_config("2024-25").expect("read");
-        assert_eq!(entries.len(), 1, "the four seeded rows must be gone");
-        assert_eq!(entries[0].rate, Some(d("0.30")));
+        let cgt: Vec<_> = entries.iter().filter(|e| e.kind != "income").collect();
+        assert_eq!(cgt.len(), 1, "the four seeded rows must be gone");
+        assert_eq!(cgt[0].rate, Some(d("0.30")));
+        assert_eq!(
+            entries.iter().filter(|e| e.kind == "income").count(),
+            income_rows,
+            "a CGT-only write must leave the income parameters alone"
+        );
+
+        // An empty payload still clears the whole year.
+        db.put_tax_config("2025-26", &[]).expect("clear");
+        assert!(db.get_tax_config("2025-26").expect("read").is_empty());
 
         // A different year must be untouched by that write.
         assert!(
@@ -10839,6 +10932,8 @@ mod tax_storage_tests {
             brought_forward_losses: d("1500.50"),
             allowable_income_remaining: d("4000"),
             aea_claimed: false,
+            tax_deducted_at_source: d("12.50"),
+            payments_on_account_paid: d("300"),
             updated_at: None,
         })
         .expect("write");
@@ -10847,6 +10942,8 @@ mod tax_storage_tests {
         assert_eq!(read.brought_forward_losses, d("1500.50"));
         assert_eq!(read.allowable_income_remaining, d("4000"));
         assert!(!read.aea_claimed);
+        assert_eq!(read.tax_deducted_at_source, d("12.50"));
+        assert_eq!(read.payments_on_account_paid, d("300"));
 
         // Another profile in the same year is unaffected.
         let other = db.get_tax_inputs("sam", "2024-25").expect("read");
@@ -10870,6 +10967,8 @@ mod tax_storage_tests {
             brought_forward_losses: d("100"),
             allowable_income_remaining: Decimal::ZERO,
             aea_claimed: true,
+            tax_deducted_at_source: Decimal::ZERO,
+            payments_on_account_paid: Decimal::ZERO,
             updated_at: None,
         };
         db.put_tax_inputs(&inputs).expect("first write");

@@ -122,8 +122,9 @@ pub fn aea_for(entries: &[TaxConfigEntry]) -> Option<Decimal> {
 /// basic-rate income band is unused (`inputs.allowable_income_remaining`). That
 /// much gain is charged at the basic rate and the rest at the higher rate. The
 /// default of 0 means everything is charged at the higher rate, which is the
-/// safe assumption: this app cannot see PAYE income, and over-estimating the tax
-/// is the failure direction that does not produce a surprise bill.
+/// safe assumption when the headroom is not known (the liability computation in
+/// `crate::liability` derives it from income), and over-estimating the tax is
+/// the failure direction that does not produce a surprise bill.
 pub fn compute_tax(
     tax_year: &str,
     disposals: &[DisposalForTax],
@@ -394,6 +395,8 @@ mod tests {
             brought_forward_losses: d(brought_forward),
             allowable_income_remaining: d(headroom),
             aea_claimed,
+            tax_deducted_at_source: Decimal::ZERO,
+            payments_on_account_paid: Decimal::ZERO,
             updated_at: None,
         }
     }

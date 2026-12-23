@@ -17,6 +17,8 @@ import { CheckDialog } from "./tax/check_dialog"
 import { EmploymentCard } from "./tax/employment_card"
 import { ExpenseMappingDialog } from "./tax/expense_mapping_dialog"
 import { GiftAidCard, InterestCard } from "./tax/interest_gift_aid_cards"
+import { LiabilityCard } from "./tax/liability_card"
+import { TaxPackButton } from "./tax/pdf/tax_pack_button"
 import { ReadinessChecklist } from "./tax/readiness_checklist"
 import { RecordDialog } from "./tax/record_dialog"
 import { SelfEmploymentCard } from "./tax/self_employment_card"
@@ -122,6 +124,7 @@ export function TaxPage() {
         </Select>
         {windowLabel && <span className="text-sm text-muted-foreground">{windowLabel}</span>}
         <div className="flex-1" />
+        <TaxPackButton profileId={profileId} taxYear={taxYear} />
         <Button size="sm" onClick={() => setDialog({ kind: "source", source: null })} disabled={!profileId}>
           <Plus className="mr-1.5 h-4 w-4" />
           Add income source
@@ -143,6 +146,7 @@ export function TaxPage() {
       </Link>
 
       <ReadinessChecklist data={summaryData} taxYear={taxYear} onRetry={reloadSummary} />
+      <LiabilityCard taxYear={taxYear} profileId={profileId} />
 
       {sourcesData.status === "failed" && <SectionError error={sourcesData.error} onRetry={reloadSources} />}
       {lineTypes.status === "failed" && <SectionError error={lineTypes.error} onRetry={reloadLineTypes} />}

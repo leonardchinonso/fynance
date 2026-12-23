@@ -5,4 +5,4 @@
  * income/spending/transfer logic across budgets, charts and the portfolio
  * card. Every category has exactly one;
  */
-export type CategoryType = "spending" | "income_taxable" | "income_non_taxable" | "interest_taxable" | "interest_non_taxable" | "internal_transfer" | "donation_taxable" | "donation_non_taxable";
+export type CategoryType = "spending" | "income_taxable" | "income_non_taxable" | "interest_taxable" | "interest_non_taxable" | "internal_transfer" | "donation_taxable" | "donation_non_taxable" | "dividend_taxable" | "dividend_non_taxable";

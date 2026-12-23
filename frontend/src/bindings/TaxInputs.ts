@@ -27,4 +27,13 @@ allowable_income_remaining: string,
  * Whether to apply the Annual Exempt Amount at all. Claiming it is
  * optional and occasionally not worth doing.
  */
-aea_claimed: boolean, updated_at: string | null, };
+aea_claimed: boolean, 
+/**
+ * Tax already withheld at source on interest or other income, entered by
+ * the user; PAYE is read from payslips instead.
+ */
+tax_deducted_at_source: string, 
+/**
+ * Payments on account already made towards this tax year's bill.
+ */
+payments_on_account_paid: string, updated_at: string | null, };

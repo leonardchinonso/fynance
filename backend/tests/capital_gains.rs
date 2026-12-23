@@ -4047,6 +4047,8 @@ async fn test_cgt_tax_year_returns_computation_without_deadlocking() {
                 brought_forward_losses: Decimal::from_str("500").unwrap(),
                 allowable_income_remaining: Decimal::from_str("1000").unwrap(),
                 aea_claimed: true,
+                tax_deducted_at_source: Decimal::ZERO,
+                payments_on_account_paid: Decimal::ZERO,
                 updated_at: None,
             })
             .unwrap();
@@ -4289,6 +4291,8 @@ async fn test_cgt_brought_forward_losses_are_capped_at_the_excess_over_the_aea()
                 brought_forward_losses: Decimal::from_str("6000").unwrap(),
                 allowable_income_remaining: Decimal::ZERO,
                 aea_claimed: true,
+                tax_deducted_at_source: Decimal::ZERO,
+                payments_on_account_paid: Decimal::ZERO,
                 updated_at: None,
             })
             .unwrap();

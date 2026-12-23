@@ -58,6 +58,11 @@ export function subMoney(a: string, b: string): string {
   return fromCents(toCents(a) - toCents(b))
 }
 
+/** True when a decimal money string is strictly greater than zero. */
+export function isPositiveMoney(s: string): boolean {
+  return toCents(s) > 0
+}
+
 export function absMoney(s: string): string {
   return fromCents(Math.abs(toCents(s)))
 }

@@ -265,6 +265,10 @@ pub fn build_router(db: Arc<Mutex<Db>>, loopback_only: bool) -> Router {
             "/tax/summary/:tax_year",
             get(routes::income::get_tax_year_summary),
         )
+        .route(
+            "/tax/liability/:tax_year",
+            get(routes::tax::get_tax_liability),
+        )
         .route("/tax-config", get(routes::tax::get_tax_config))
         .route("/tax-config", put(routes::tax::put_tax_config))
         .route(
