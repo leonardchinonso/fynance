@@ -3,7 +3,7 @@ import type { ReactNode } from "react"
 import type { ComputationPack, EmployerPack, RsuVestLine, TaxPack } from "./tax_pack_data"
 import { fmt } from "./pdf_format"
 
-const styles = StyleSheet.create({
+export const styles = StyleSheet.create({
   page: { padding: 36, paddingBottom: 48, fontFamily: "Helvetica", fontSize: 10, color: "#1a1a1a" },
   h1: { fontSize: 18, fontWeight: 700, marginBottom: 4 },
   h2: { fontSize: 13, fontWeight: 700, marginTop: 16, marginBottom: 6 },
@@ -64,7 +64,7 @@ const RSU_STATUS_LABEL: Record<RsuVestLine["status"], string> = {
   mismatch: "Mismatch",
 }
 
-function Line({ label, value, bold = false }: { label: string; value: string; bold?: boolean }) {
+export function Line({ label, value, bold = false }: { label: string; value: string; bold?: boolean }) {
   return (
     <View style={styles.row}>
       <Text style={[styles.label, bold ? styles.bold : {}]}>{label}</Text>
@@ -73,7 +73,7 @@ function Line({ label, value, bold = false }: { label: string; value: string; bo
   )
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+export function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <View>
       <Text style={styles.h2}>{title}</Text>

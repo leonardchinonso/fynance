@@ -272,6 +272,13 @@ async function runView(browser, view) {
   await liab.getByText("Less: PAYE collected for earlier years through the tax code").first().waitFor({ timeout: 10000 })
   await shot(page, `preview_${label}_10b1_earlier_years`)
 
+  // 11a1b. The download button offers both PDFs; nothing is downloaded.
+  await page.getByRole("button", { name: /download pdf/i }).click()
+  await page.getByRole("menuitem", { name: "Full calculation" }).waitFor({ timeout: 5000 })
+  await page.getByRole("menuitem", { name: "Summary" }).waitFor({ timeout: 5000 })
+  await shot(page, `preview_${label}_10b1b_download_menu`)
+  await page.keyboard.press("Escape")
+
   // 11a2. RSU vests: the two seeded vests add up to the payslip line, so
   //       "Link suggested" links both and the row reads Matched.
   const rsuTable = page.getByRole("heading", { name: /^RSU vests$/ }).locator("xpath=..")

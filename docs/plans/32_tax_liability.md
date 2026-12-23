@@ -132,6 +132,12 @@ PutTaxConfigPayload); `backend/src/server/mod.rs` route block; `frontend/src/pag
   Income Child Benefit Charge, foreign tax credit relief or Gift Aid carry-back.
 - **D15. Endpoint.** `GET /api/tax/liability/:tax_year?profile_id=` returning `TaxLiability`. The
   Tax page and the PDF call the same endpoint through the same service method.
+- **D16. One-page Summary PDF.** The Tax page download offers "Full calculation" (the pack) and
+  "Summary": one A4 page laid out like HMRC's tax calculation summary (income by type, tax by
+  band, tax deducted, Class 4, capital gains, payments on account, the balance). It is built from
+  the same `TaxLiability` with no backend change; the only sums are presentational, in whole cents,
+  and the last line is `balance` as returned. Foreign interest prints "-" because it is not
+  recorded separately.
 
 ## Open questions (recommended answer in bold; "yes" accepts all)
 
