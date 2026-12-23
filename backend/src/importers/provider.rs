@@ -330,9 +330,9 @@ impl AnthropicProvider {
         // intermittently drops required empty arrays (e.g. `rows: []`) from
         // tool_use output, which aborts a parse (see issue #55).
         let standard_model = std::env::var("FYNANCE_IMPORT_LLM_MODEL")
-            .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
+            .unwrap_or_else(|_| "claude-sonnet-5-5".to_string());
         let advanced_model = std::env::var("FYNANCE_PARSE_PDF_MODEL")
-            .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
+            .unwrap_or_else(|_| "claude-sonnet-5-5".to_string());
 
         let timeout_secs = anthropic_timeout_secs(
             std::env::var("FYNANCE_ANTHROPIC_TIMEOUT_SECS")
@@ -386,9 +386,11 @@ impl AnthropicProvider {
 /// Latest frontier model id per agent. Keep in sync with `pricing.rs`.
 fn anthropic_model_for_agent(agent: Agent) -> Result<&'static str, ProviderError> {
     match agent {
+        // Haiku 4.5 stays: it is the cost-cutting opt-in, and a newer Haiku id
+        // is not pinned here. Sonnet/Opus track the Claude 5.5 generation.
         Agent::Haiku => Ok("claude-haiku-4-5-20251001"),
-        Agent::Sonnet => Ok("claude-sonnet-4-6"),
-        Agent::Opus => Ok("claude-opus-4-7"),
+        Agent::Sonnet => Ok("claude-sonnet-5-5"),
+        Agent::Opus => Ok("claude-opus-5-5"),
         other => Err(ProviderError::NotSupported(format!(
             "agent '{other:?}' is not supported by Anthropic provider. Valid options: haiku, sonnet, opus"
         ))),
@@ -3791,11 +3793,11 @@ mod tests {
         // None defaults to tier model
         assert_eq!(
             provider.resolve_model(ModelTier::Standard, None).unwrap(),
-            "claude-sonnet-4-6"
+            "claude-sonnet-5-5"
         );
         assert_eq!(
             provider.resolve_model(ModelTier::Advanced, None).unwrap(),
-            "claude-sonnet-4-6"
+            "claude-sonnet-5-5"
         );
 
         // Anthropic agents match
@@ -3809,13 +3811,13 @@ mod tests {
             provider
                 .resolve_model(ModelTier::Standard, Some(Agent::Sonnet))
                 .unwrap(),
-            "claude-sonnet-4-6"
+            "claude-sonnet-5-5"
         );
         assert_eq!(
             provider
                 .resolve_model(ModelTier::Standard, Some(Agent::Opus))
                 .unwrap(),
-            "claude-opus-4-7"
+            "claude-opus-5-5"
         );
 
         // Other agents throw error
@@ -3917,11 +3919,11 @@ mod tests {
         );
         assert_eq!(
             anthropic_model_for_agent(Agent::Sonnet).unwrap(),
-            "claude-sonnet-4-6"
+            "claude-sonnet-5-5"
         );
         assert_eq!(
             anthropic_model_for_agent(Agent::Opus).unwrap(),
-            "claude-opus-4-7"
+            "claude-opus-5-5"
         );
         assert!(anthropic_model_for_agent(Agent::Flash).is_err());
         assert!(anthropic_model_for_agent(Agent::FlashLite).is_err());

@@ -97,10 +97,10 @@ All runtime configuration is done via environment variables. The binary loads `.
 | `FYNANCE_ANTHROPIC_TIMEOUT_SECS` | `300`                       | Total time allowed for one Anthropic request, in seconds. Raise it for very large uploads |
 | `FYNANCE_ANTHROPIC_API_KEY`      | —                           | Anthropic Console API key for LLM parsing (`fynance import` / `/api/parse`). Pay-per-token. One of this or the OAuth token is required to import |
 | `FYNANCE_CLAUDE_CODE_OAUTH_TOKEN`| —                           | Claude Pro/Max subscription token (`claude setup-token`). Preferred over the API key when both are set; the API key is the fallback              |
-| `FYNANCE_IMPORT_LLM_MODEL`       | `claude-sonnet-4-6`         | Claude model used by the CSV/statement parser (Haiku can be set to cut cost)            |
+| `FYNANCE_IMPORT_LLM_MODEL`       | `claude-sonnet-5-5`         | Claude model used by the CSV/statement parser (Haiku can be set to cut cost)            |
 | `FYNANCE_IMPORT_MIN_DETECT_CONF` | `0.80`                      | File-level confidence threshold. Import fails hard below this                           |
 | `FYNANCE_IMPORT_MIN_ROW_CONF`    | `0.70`                      | Row-level confidence threshold. Rows below this are skipped with a warning              |
-| `FYNANCE_PARSE_PDF_MODEL`        | `claude-sonnet-4-6`         | More capable model for PDF/visual document parsing in `/api/parse`                     |
+| `FYNANCE_PARSE_PDF_MODEL`        | `claude-sonnet-5-5`         | More capable model for PDF/visual document parsing in `/api/parse`                     |
 | `FYNANCE_PARSE_PROVIDER`         | `anthropic`                 | LLM provider for `/api/parse` and import: `anthropic` (default), `openai`, or `gemini` (OpenAI/Gemini keys live in `.env.example`) |
 | `FYNANCE_OPENAI_BASE_URL`        | `https://api.openai.com/v1` | Base URL for the `openai` provider. Point it at any OpenAI-compatible server (e.g. a local llama.cpp server at `http://127.0.0.1:8080/v1`). When set, `FYNANCE_OPENAI_API_KEY` is optional and no Authorization header is sent without it |
 | `FYNANCE_OPENAI_TIMEOUT_SECS`    | `300`                       | Per-request timeout for the `openai` provider. Raise it for slow local models          |

@@ -225,7 +225,7 @@ event: phase
 data: {"phase":"sending_to_llm","message":"Sending 2 files to AI model"}
 
 event: llm_start
-data: {"model":"claude-sonnet-4-6","input_tokens":45231}
+data: {"model":"claude-sonnet-5-5","input_tokens":45231}
 
 event: llm_progress
 data: {"output_tokens":1200,"elapsed_ms":8500}
