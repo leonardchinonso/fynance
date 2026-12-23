@@ -29,7 +29,7 @@ function payslip(id: string, payDate: string, linked: boolean): IncomeRecord {
     line_items: [
       ["taxable_pay", "1000.00"], ["paye_tax", "100.00"], ["net_pay", "900.00"],
     ].map(([line_type, amount], i) => ({
-      id: `${id}_${i}`, line_type: line_type as IncomeLineType, amount, currency: "GBP", basis: "period" as const,
+      id: `${id}_${i}`, line_type: line_type as IncomeLineType, amount, currency: "GBP", basis: "period" as const, investment_event_ids: [],
     })),
     created_at: "", updated_at: "",
   }
@@ -89,8 +89,8 @@ describe("buildTaxPack", () => {
 
   it("flags a missing P60, a P60 gap and unlinked or mismatched vests", () => {
     const vests: RsuVestSummary[] = [
-      { record_id: "r1", line_item_id: "x", vest_value: "500.00", status: "unlinked" },
-      { record_id: "r1", line_item_id: "y", vest_value: "300.00", event_value: "250.00", status: "mismatch" },
+      { record_id: "r1", line_item_id: "x", vest_value: "500.00", investment_event_ids: [], status: "unlinked" },
+      { record_id: "r1", line_item_id: "y", vest_value: "300.00", investment_event_ids: ["e1"], event_value: "250.00", status: "mismatch" },
     ]
     const gap = build(
       summary({
@@ -153,6 +153,6 @@ describe("buildTaxPack computation", () => {
 
 describe("rsuLinkStatusOf", () => {
   it("reads the summary status", () => {
-    expect(rsuLinkStatusOf({ record_id: "r", line_item_id: "l", vest_value: "1.00", status: "matched" })).toBe("matched")
+    expect(rsuLinkStatusOf({ record_id: "r", line_item_id: "l", vest_value: "1.00", investment_event_ids: [], status: "matched" })).toBe("matched")
   })
 })
