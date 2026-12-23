@@ -3786,7 +3786,7 @@ browser requests pass without a token; non-loopback requires a bearer token.</p>
     <span class="method-badge method-put">PUT</span>
     <code class="endpoint-path">/api/tax-config</code>
   </div>
-  <p class="endpoint-summary">Replace the entries of each family present in the payload for one tax year. There are two families: CGT (<code>aea</code> and <code>rate</code>) and income tax (<code>income</code>). A payload carrying one family leaves the other untouched, and an empty <code>entries</code> list clears the whole year. Replace rather than merge, because the entries of a family are a set that must tile the year: a partial update could leave a gap between two rate bands, and a disposal falling in that gap would have no rate to be charged at.</p>
+  <p class="endpoint-summary">Replace the entries of each family present in the payload for one tax year. There are two families: CGT (<code>aea</code> and <code>rate</code>) and income tax (<code>income</code>). A payload carrying one family leaves the other untouched, and an empty <code>entries</code> list clears the whole year. Replace rather than merge, because the entries of a family are a set that must tile the year: a partial update could leave a gap between two rate bands, and a disposal falling in that gap would have no rate to be charged at. For the same reason a payload carrying any <code>income</code> entry must carry the full set of income tax parameters (every key the liability reads); a partial set is refused with <code>tax_config_incomplete</code>, which names the missing keys, and nothing is written.</p>
   <h4>Request Body</h4>
   <pre class="example-request"><code>{
   "tax_year": "2025-26",
@@ -3812,6 +3812,7 @@ browser requests pass without a token; non-loopback requires a bearer token.</p>
       <tr><td>400</td><td><code>invalid_income_parameter</code></td><td>An <code>income</code> entry&#39;s <code>rate_kind</code> is not a known parameter key</td></tr>
       <tr><td>400</td><td><code>missing_income_value</code></td><td>An <code>income</code> entry carries a <code>rate</code> where the key needs an <code>amount</code>, or the reverse</td></tr>
       <tr><td>400</td><td><code>income_value_out_of_range</code></td><td>An <code>income</code> amount is negative, or a rate is outside 0&ndash;1</td></tr>
+      <tr><td>400</td><td><code>tax_config_incomplete</code></td><td>The payload has <code>income</code> entries but not every income tax parameter; the message lists the missing keys</td></tr>
       <tr><td>400</td><td><code>invalid_date</code></td><td><code>valid_from</code> or <code>valid_to</code> is not a <code>YYYY-MM-DD</code> date</td></tr>
       <tr><td>400</td><td><code>invalid_validity_range</code></td><td><code>valid_to</code> is before <code>valid_from</code></td></tr>
     </tbody>

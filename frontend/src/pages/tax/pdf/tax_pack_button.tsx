@@ -15,6 +15,7 @@ export function TaxPackButton({ profileId, taxYear }: { profileId: string; taxYe
     setBusy(true)
     setError(null)
     try {
+      let liabilityError: string | null = null
       const [summary, sources, records, catalogue, profiles, cgt, liability] = await Promise.all([
         api.getTaxSummary(taxYear, profileId),
         api.listIncomeSources(profileId),
@@ -22,11 +23,14 @@ export function TaxPackButton({ profileId, taxYear }: { profileId: string; taxYe
         api.listIncomeLineTypes(),
         api.getProfiles(),
         api.getCapitalGains({ profileId, period: { kind: "tax-year", taxYear } }).catch(() => null),
-        api.getTaxLiability(taxYear, profileId).catch(() => null),
+        api.getTaxLiability(taxYear, profileId).catch((err: unknown) => {
+          liabilityError = errorMessage(err)
+          return null
+        }),
       ])
       const pack = buildTaxPack({
         profileName: profiles.find((p) => p.id === profileId)?.name ?? profileId,
-        summary, sources, records, catalogue, cgt, liability, currency,
+        summary, sources, records, catalogue, cgt, liability, liabilityError, currency,
         generatedAt: new Date(),
       })
       const [{ pdf }, { TaxPackDocument }] = await Promise.all([
@@ -39,7 +43,7 @@ export function TaxPackButton({ profileId, taxYear }: { profileId: string; taxYe
       link.href = url
       link.download = `fynance-tax-${profileId}-${taxYear}.pdf`
       link.click()
-      URL.revokeObjectURL(url)
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
     } catch (err) {
       setError(errorMessage(err))
     } finally {

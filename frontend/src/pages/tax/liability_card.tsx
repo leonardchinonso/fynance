@@ -4,6 +4,7 @@ import type { ComputationStep } from "@/bindings/ComputationStep"
 import type { TaxInputs } from "@/bindings/TaxInputs"
 import type { TaxLiability } from "@/bindings/TaxLiability"
 import { useTaxInputs, useTaxLiability } from "@/hooks/data"
+import { isPositiveMoney } from "@/lib/money"
 import { visitRemoteData } from "@/lib/remote_data"
 import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
@@ -14,7 +15,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table"
 import {
-  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, ratePercent, treatmentRank,
+  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, ratePercent, stepLabel, treatmentRank,
 } from "./liability_format"
 import { Dash, MONEY_RE, Money, SectionError, errorMessage } from "./tax_ui"
 
@@ -35,7 +36,7 @@ function Steps({ liability }: { liability: TaxLiability }) {
         {liability.steps.map((s) => (
           <li key={s.key} className={cn("flex items-baseline justify-between gap-4 py-1", STEP_CLASS[s.kind])}>
             <span>
-              {s.label}
+              {stepLabel(s)}
               {s.detail && <span className="block text-xs font-normal text-muted-foreground">{s.detail}</span>}
             </span>
             {s.amount !== undefined ? <Money amount={s.amount} currency={liability.currency} /> : <Dash />}
@@ -192,9 +193,15 @@ function Callouts({ liability }: { liability: TaxLiability }) {
           </p>
         )}
       </div>
-      {(Number(sl.deducted_by_employer) > 0 || Number(sl.postgraduate_deducted_by_employer) > 0) && (
+      {(isPositiveMoney(sl.deducted_by_employer) || isPositiveMoney(sl.postgraduate_deducted_by_employer)) && (
         <div className="rounded-md border bg-muted/40 p-3">
           <div className="font-medium">Student loan</div>
+          {isPositiveMoney(sl.deducted_by_employer) && (
+            <div className="flex justify-between"><span>Deducted by employer</span><Money amount={sl.deducted_by_employer} currency={currency} /></div>
+          )}
+          {isPositiveMoney(sl.postgraduate_deducted_by_employer) && (
+            <div className="flex justify-between"><span>Postgraduate loan deducted by employer</span><Money amount={sl.postgraduate_deducted_by_employer} currency={currency} /></div>
+          )}
           <p className="text-muted-foreground">{sl.note}</p>
         </div>
       )}
@@ -267,8 +274,8 @@ function Parameters({ liability }: { liability: TaxLiability }) {
 }
 
 export function LiabilityCard({ taxYear, profileId }: { taxYear: string; profileId: string }) {
-  const [data, reload] = useTaxLiability(taxYear, profileId)
-  const [inputsData, reloadInputs] = useTaxInputs(profileId, taxYear)
+  const [data, reload] = useTaxLiability(taxYear, profileId, !!profileId)
+  const [inputsData, reloadInputs] = useTaxInputs(profileId, taxYear, !!profileId)
   return (
     <Card>
       <CardHeader>

@@ -12,12 +12,12 @@ import type { RsuVestSummary } from "@/bindings/RsuVestSummary"
 import type { SelfEmploymentSummary } from "@/bindings/SelfEmploymentSummary"
 import type { TaxLiability } from "@/bindings/TaxLiability"
 import type { TaxYearSummary } from "@/bindings/TaxYearSummary"
-import { absMoney, sumMoney } from "@/lib/money"
+import { absMoney, isPositiveMoney, sumMoney } from "@/lib/money"
 import {
   columnTotals, missingMonths, recordCell, recordMonth, sortRecords, visibleColumns,
 } from "../tax_helpers"
 import {
-  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, ratePercent, treatmentRank,
+  BAND_LABEL, INCOME_TYPE_LABEL, ROUNDING_NOTE, SCOPE_NOTE, TREATMENT_LABEL, balanceLabel, ratePercent, stepLabel, treatmentRank,
 } from "../liability_format"
 import { fmt } from "./pdf_format"
 
@@ -116,6 +116,7 @@ export interface TaxPackInput {
   catalogue: LineTypeInfo[]
   cgt: CapitalGainsResponse | null
   liability: TaxLiability | null
+  liabilityError?: string | null
   generatedAt: Date
   currency: string
 }
@@ -293,7 +294,7 @@ function paymentsOnAccountLine(l: TaxLiability): string {
 export function computationPack(l: TaxLiability): ComputationPack {
   const c = l.currency
   const loan = l.student_loan
-  const hasLoan = Number(loan.deducted_by_employer) > 0 || Number(loan.postgraduate_deducted_by_employer) > 0
+  const hasLoan = isPositiveMoney(loan.deducted_by_employer) || isPositiveMoney(loan.postgraduate_deducted_by_employer)
   return {
     items: [...l.items]
       .sort((a, b) => treatmentRank(a.treatment) - treatmentRank(b.treatment))
@@ -305,7 +306,7 @@ export function computationPack(l: TaxLiability): ComputationPack {
         note: i.note ?? null,
       })),
     steps: l.steps.map((s) => ({
-      label: s.label,
+      label: stepLabel(s),
       amount: s.amount === undefined ? null : fmt(s.amount, c),
       kind: s.kind,
       detail: s.detail ?? null,
@@ -326,7 +327,9 @@ export function computationPack(l: TaxLiability): ComputationPack {
       dueBy: l.outcome === "due" ? (l.balance_due_by ?? null) : null,
     },
     paymentsOnAccountLine: paymentsOnAccountLine(l),
-    studentLoanLine: hasLoan ? `Student loan: ${loan.note}` : null,
+    studentLoanLine: hasLoan
+      ? `Student loan deducted by employer ${fmt(loan.deducted_by_employer, c)}, postgraduate ${fmt(loan.postgraduate_deducted_by_employer, c)}. ${loan.note}`
+      : null,
     warnings: l.warnings,
     notes: [ROUNDING_NOTE, SCOPE_NOTE],
   }
@@ -356,7 +359,7 @@ export function buildTaxPack(input: TaxPackInput): TaxPack {
     donations: { giftAid: summary.donations.gift_aid_total, nonGiftAid: summary.donations.non_gift_aid_total },
     cgt: input.cgt ? { summary: input.cgt.summary, disposalCount: input.cgt.realized_events.length } : null,
     computation: input.liability ? computationPack(input.liability) : null,
-    computationError: input.liability ? null : COMPUTATION_UNAVAILABLE,
+    computationError: input.liability ? null : input.liabilityError ? `The tax computation is unavailable: ${input.liabilityError}` : COMPUTATION_UNAVAILABLE,
     attention: [...new Set([...attentionItems(summary, employers, currency), ...(input.liability?.warnings ?? [])])],
   }
 }

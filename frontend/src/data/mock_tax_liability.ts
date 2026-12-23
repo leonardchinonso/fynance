@@ -3,11 +3,12 @@ import type { TaxLiability } from "@/bindings/TaxLiability"
 // Synthetic fixture for mock mode with internally consistent made-up figures.
 // It does not match the mock payslips.
 export function mockTaxLiability(taxYear: string, profileId: string): TaxLiability {
+  const startYear = Number(taxYear.slice(0, 4))
   return {
     tax_year: taxYear,
     profile_id: profileId,
-    start_date: "2025-04-06",
-    end_date: "2026-04-05",
+    start_date: `${startYear}-04-06`,
+    end_date: `${startYear + 1}-04-05`,
     currency: "GBP",
     items: [
       { key: "employment_pay", label: "Acme Ltd: taxable pay", source: "employment", amount: "40000.00", treatment: "non_savings" },
@@ -37,7 +38,7 @@ export function mockTaxLiability(taxYear: string, profileId: string): TaxLiabili
     total_paid: "5400.00",
     balance: "126.00",
     outcome: "due",
-    balance_due_by: "2027-01-31",
+    balance_due_by: `${startYear + 2}-01-31`,
     payments_on_account: {
       required: false, relevant_amount: "126.00", each: "0.00", due_dates: [],
       reason: "The bill is below the payments on account threshold.",
@@ -50,18 +51,18 @@ export function mockTaxLiability(taxYear: string, profileId: string): TaxLiabili
       { key: "personal_allowance", label: "Personal allowance", amount: "12570.00" },
       { key: "basic_rate_limit", label: "Basic rate band", amount: "37700.00" },
       { key: "basic_rate", label: "Basic rate", rate: "0.20" },
-      { key: "personal_savings_allowance", label: "Personal savings allowance", amount: "1000.00" },
+      { key: "psa_basic", label: "Personal savings allowance (basic rate)", amount: "1000.00" },
     ],
     steps: [
       { key: "employment", label: "Employment income", amount: "40000.00", kind: "income" },
       { key: "interest", label: "Taxable interest", amount: "1200.00", kind: "income" },
       { key: "total_income", label: "Total income", amount: "41200.00", kind: "subtotal" },
-      { key: "personal_allowance", label: "Less personal allowance", amount: "-12570.00", kind: "deduction" },
-      { key: "taxable", label: "Taxable income", amount: "28630.00", kind: "subtotal" },
+      { key: "personal_allowance_available", label: "Personal allowance available", amount: "12570.00", kind: "subtotal" },
+      { key: "taxable_income", label: "Taxable income after the personal allowance", amount: "28630.00", kind: "subtotal" },
       { key: "income_tax", label: "Income tax", amount: "5526.00", kind: "tax" },
       { key: "total_liability", label: "Total liability", amount: "5526.00", kind: "total" },
-      { key: "paid", label: "Less tax already paid", amount: "-5400.00", kind: "deduction" },
-      { key: "balance", label: "Balance due", amount: "126.00", kind: "total" },
+      { key: "paid:paye", label: "Tax deducted through PAYE", amount: "5400.00", kind: "deduction" },
+      { key: "balance", label: "Balance to pay", amount: "126.00", kind: "total" },
     ],
     warnings: ["Capital gains tax is not included because no disposals were found."],
   }

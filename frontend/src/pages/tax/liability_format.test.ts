@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { balanceLabel, ratePercent, treatmentRank } from "./liability_format"
+import { balanceLabel, ratePercent, stepLabel, treatmentRank } from "./liability_format"
 
 describe("ratePercent", () => {
   it.each([
@@ -26,5 +26,13 @@ describe("treatmentRank", () => {
   it("puts taxable rows before excluded and information rows", () => {
     expect(treatmentRank("savings")).toBeLessThan(treatmentRank("excluded"))
     expect(treatmentRank("excluded")).toBeLessThan(treatmentRank("info"))
+  })
+})
+
+describe("stepLabel", () => {
+  it("prefixes deductions once", () => {
+    expect(stepLabel({ kind: "deduction", label: "Gift Aid grossed up" })).toBe("Less: Gift Aid grossed up")
+    expect(stepLabel({ kind: "deduction", label: "Less tax paid" })).toBe("Less tax paid")
+    expect(stepLabel({ kind: "income", label: "Pay" })).toBe("Pay")
   })
 })

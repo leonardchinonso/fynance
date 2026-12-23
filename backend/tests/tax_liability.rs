@@ -252,6 +252,49 @@ async fn computes_the_bill_from_payslips_interest_and_dividends() {
 }
 
 #[tokio::test]
+async fn the_trading_allowance_is_one_per_person_across_businesses() {
+    let (app, _db) = test_router();
+    for name in ["Business A", "Business B"] {
+        let (status, source) = call(
+            &app,
+            Method::POST,
+            "/api/income-sources",
+            Some(json!({ "profile_id": "alex", "source_type": "self_employment", "name": name })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{source}");
+        let (status, rec) = call(
+            &app,
+            Method::POST,
+            "/api/income-records",
+            Some(json!({
+                "source_id": source["id"],
+                "period_start": "2025-06-01",
+                "period_end": "2025-06-30",
+                "line_items": [
+                    { "line_type": "sales", "amount": "3000" },
+                    { "line_type": "platform_fees", "amount": "200" },
+                ],
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rec}");
+    }
+
+    let (status, body) = liability(&app, "2025-26").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_dec(&body["totals"]["non_savings"], "5000");
+    assert_dec(&body["class4"]["profits"], "5000");
+    assert!(
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == "trading_allowance")
+    );
+}
+
+#[tokio::test]
 async fn a_year_without_income_parameters_is_refused() {
     let (app, _db) = test_router();
     let (status, body) = liability(&app, "2031-32").await;
@@ -298,7 +341,7 @@ async fn putting_one_family_leaves_the_other_alone() {
     assert_eq!(count(&after, "income"), income_before);
     assert_eq!(count(&after, "rate"), 0, "the CGT family was replaced");
 
-    let (status, _) = call(
+    let (status, body) = call(
         &app,
         Method::PUT,
         "/api/tax-config",
@@ -311,14 +354,45 @@ async fn putting_one_family_leaves_the_other_alone() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, after) = call(&app, Method::GET, "/api/tax-config?tax_year=2025-26", None).await;
-    assert_eq!(count(&after, "income"), 1);
-    assert_eq!(count(&after, "aea"), 1, "the CGT family was left alone");
-
-    let (status, body) = liability(&app, "2025-26").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["code"], "tax_config_incomplete");
+    assert!(body["error"].as_str().unwrap().contains("basic_rate_limit"));
+    let (_, after) = call(&app, Method::GET, "/api/tax-config?tax_year=2025-26", None).await;
+    assert_eq!(
+        count(&after, "income"),
+        income_before,
+        "a refused PUT writes nothing"
+    );
+
+    let full_set: Vec<Value> = after["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "income")
+        .map(|e| {
+            let amount = if e["rate_kind"] == "personal_allowance" {
+                json!("9000")
+            } else {
+                e["amount"].clone()
+            };
+            json!({
+                "kind": "income", "rate_kind": e["rate_kind"],
+                "valid_from": e["valid_from"], "valid_to": e["valid_to"],
+                "amount": amount, "rate": e["rate"],
+            })
+        })
+        .collect();
+    let (status, body) = call(
+        &app,
+        Method::PUT,
+        "/api/tax-config",
+        Some(json!({ "tax_year": "2025-26", "entries": full_set })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, after) = call(&app, Method::GET, "/api/tax-config?tax_year=2025-26", None).await;
+    assert_eq!(count(&after, "income"), income_before);
+    assert_eq!(count(&after, "aea"), 1, "the CGT family was left alone");
 }
 
 #[tokio::test]

@@ -128,8 +128,9 @@ describe("buildTaxPack computation", () => {
     expect(c!.balance).toEqual({ label: "Balance due", amount: "£126.00", dueBy: "2027-01-31" })
     expect(c!.items.map((i) => i.excluded)).toEqual([false, false, true, false])
     expect(c!.slices[0]).toMatchObject({ band: "Basic rate", rate: "20%", tax: "£5,486.00" })
-    expect(c!.steps.at(-1)).toMatchObject({ label: "Balance due", amount: "£126.00" })
-    expect(c!.studentLoanLine).toContain("Student loan")
+    expect(c!.steps.at(-1)).toMatchObject({ label: "Balance to pay", amount: "£126.00" })
+    expect(c!.steps.find((s) => s.label.includes("PAYE"))?.label).toBe("Less: Tax deducted through PAYE")
+    expect(c!.studentLoanLine).toContain("£900.00")
   })
 
   it("shows a refund as a positive amount", () => {

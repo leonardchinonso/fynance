@@ -46,6 +46,8 @@ pub struct IncomeTaxResult {
     pub income_tax: Decimal,
     /// Unused (Gift Aid extended) basic rate band, the CGT headroom.
     pub cgt_headroom: Decimal,
+    /// Which of savings and dividends took the leftover allowance, when it mattered.
+    pub allowance_order_note: Option<String>,
 }
 
 struct Rates {
@@ -109,31 +111,26 @@ impl Stack<'_> {
     }
 }
 
-/// Income tax for one year: Gift Aid, the tapered personal allowance, then the
-/// non-savings, savings and dividend slices.
-pub fn compute_income_tax(p: &IncomeTaxParams, i: &IncomeInputs) -> IncomeTaxResult {
-    let total_income = i.non_savings + i.savings + i.dividends;
+struct StackedIncome {
+    slices: Vec<TaxSlice>,
+    income_tax: Decimal,
+    non_savings_t: Decimal,
+    savings_t: Decimal,
+    dividends_t: Decimal,
+}
 
-    let gross_gift = if i.gift_aid_net > ZERO && p.basic_rate < Decimal::ONE {
-        (i.gift_aid_net / (Decimal::ONE - p.basic_rate)).round_dp(2)
-    } else {
-        i.gift_aid_net.max(ZERO)
-    };
-    let adjusted_net_income = (total_income - gross_gift).max(ZERO);
-
-    let reduction = ((adjusted_net_income - p.pa_taper_threshold).max(ZERO) * p.pa_taper_rate)
-        .floor()
-        .min(p.personal_allowance);
-    let available = p.personal_allowance - reduction;
-    let against_non_savings = available.min(i.non_savings);
-    let against_savings = (available - against_non_savings).min(i.savings);
-    let against_dividends = (available - against_non_savings - against_savings).min(i.dividends);
-
+/// Stack the income above the given allowance split and price each slice.
+fn stack_income(
+    p: &IncomeTaxParams,
+    i: &IncomeInputs,
+    against_non_savings: Decimal,
+    (against_savings, against_dividends): (Decimal, Decimal),
+    gross_gift: Decimal,
+) -> StackedIncome {
     let non_savings_t = i.non_savings - against_non_savings;
     let savings_t = i.savings - against_savings;
     let dividends_t = i.dividends - against_dividends;
     let taxable_total = non_savings_t + savings_t + dividends_t;
-
     let basic_limit = p.basic_rate_limit + gross_gift;
     let higher_limit = p.higher_rate_limit + gross_gift;
 
@@ -205,6 +202,72 @@ pub fn compute_income_tax(p: &IncomeTaxParams, i: &IncomeInputs) -> IncomeTaxRes
     );
 
     let income_tax = slices.iter().map(|s| s.tax).sum();
+    StackedIncome {
+        slices,
+        income_tax,
+        non_savings_t,
+        savings_t,
+        dividends_t,
+    }
+}
+
+/// Income tax for one year: Gift Aid, the tapered personal allowance, then the
+/// non-savings, savings and dividend slices.
+pub fn compute_income_tax(p: &IncomeTaxParams, i: &IncomeInputs) -> IncomeTaxResult {
+    let total_income = i.non_savings + i.savings + i.dividends;
+
+    let gross_gift = if i.gift_aid_net > ZERO && p.basic_rate < Decimal::ONE {
+        (i.gift_aid_net / (Decimal::ONE - p.basic_rate)).round_dp(2)
+    } else {
+        i.gift_aid_net.max(ZERO)
+    };
+    let adjusted_net_income = (total_income - gross_gift).max(ZERO);
+    let basic_limit = p.basic_rate_limit + gross_gift;
+    let higher_limit = p.higher_rate_limit + gross_gift;
+
+    let reduction = ((adjusted_net_income - p.pa_taper_threshold).max(ZERO) * p.pa_taper_rate)
+        .floor()
+        .min(p.personal_allowance);
+    let available = p.personal_allowance - reduction;
+    let against_non_savings = available.min(i.non_savings);
+    let remaining = available - against_non_savings;
+    let savings_first = (
+        remaining.min(i.savings),
+        (remaining - remaining.min(i.savings)).min(i.dividends),
+    );
+    let dividends_first = (
+        (remaining - remaining.min(i.dividends)).min(i.savings),
+        remaining.min(i.dividends),
+    );
+    let first = stack_income(p, i, against_non_savings, savings_first, gross_gift);
+    let order_matters = savings_first != dividends_first;
+    let second =
+        order_matters.then(|| stack_income(p, i, against_non_savings, dividends_first, gross_gift));
+    let dividends_better = second
+        .as_ref()
+        .is_some_and(|s| s.income_tax < first.income_tax);
+    let ((against_savings, against_dividends), chosen) = match second {
+        Some(second) if dividends_better => (dividends_first, second),
+        _ => (savings_first, first),
+    };
+    let allowance_order_note = order_matters.then(|| {
+        let (first_taker, second_taker) = if dividends_better {
+            ("dividends", "savings")
+        } else {
+            ("savings", "dividends")
+        };
+        format!(
+            "Left over after earnings, the allowance is set against {first_taker} before {second_taker} because that gives the lower tax."
+        )
+    });
+    let StackedIncome {
+        slices,
+        income_tax,
+        non_savings_t,
+        savings_t,
+        dividends_t,
+    } = chosen;
+    let taxable_total = non_savings_t + savings_t + dividends_t;
 
     IncomeTaxResult {
         totals: IncomeTotals {
@@ -240,6 +303,7 @@ pub fn compute_income_tax(p: &IncomeTaxParams, i: &IncomeInputs) -> IncomeTaxRes
         slices,
         income_tax,
         cgt_headroom: (basic_limit - taxable_total).max(ZERO),
+        allowance_order_note,
     }
 }
 
@@ -361,25 +425,25 @@ fn payments_on_account(
     } else {
         Decimal::ONE
     };
-    let over_threshold = relevant > p.poa_threshold;
-    let mostly_at_source = share_at_source >= p.poa_deducted_at_source_fraction;
+    let over_threshold = relevant >= p.poa_threshold;
+    let mostly_at_source = share_at_source > p.poa_deducted_at_source_fraction;
     let required = over_threshold && !mostly_at_source;
     let reason = if required {
         format!(
-            "The part of the bill not taken at source ({}) is over {} and less than {} of the income tax and Class 4 was taken at source, so payments on account are normally due for the next year.",
+            "The part of the bill not taken at source ({}) is {} or more and no more than {} of the income tax and Class 4 was taken at source, so payments on account are normally due for the next year.",
             money(relevant),
             money(p.poa_threshold),
             percent(p.poa_deducted_at_source_fraction)
         )
     } else if !over_threshold {
         format!(
-            "The part of the bill not taken at source ({}) is not over {}.",
+            "The part of the bill not taken at source ({}) is under {}.",
             money(relevant),
             money(p.poa_threshold)
         )
     } else {
         format!(
-            "At least {} of the income tax and Class 4 was taken at source.",
+            "More than {} of the income tax and Class 4 was taken at source.",
             percent(p.poa_deducted_at_source_fraction)
         )
     };
@@ -396,6 +460,22 @@ fn payments_on_account(
         },
         due_dates,
         reason,
+    }
+}
+
+/// Class 2 stopped being compulsory from 2024-25, so the wording depends on the year.
+fn class2_warning(tax_year: &str) -> String {
+    let start_year: u32 = tax_year
+        .split('-')
+        .next()
+        .and_then(|y| y.parse().ok())
+        .unwrap_or(u32::MAX);
+    if start_year < 2024 {
+        "Class 2 National Insurance (3.45 a week) is not included and was normally payable for this year if profits were 12,570 or more."
+            .to_string()
+    } else {
+        "Class 2 National Insurance is not included. It is no longer compulsory for most self-employed people but may still apply to you."
+            .to_string()
     }
 }
 
@@ -504,10 +584,7 @@ pub fn assemble(g: Gathered, p: &IncomeTaxParams) -> TaxLiability {
     );
 
     if class4.is_some() {
-        warnings.push(
-            "Class 2 National Insurance is not included. It is no longer compulsory for most self-employed people but may still apply to you."
-                .to_string(),
-        );
+        warnings.push(class2_warning(&g.tax_year));
     }
     if it.gift_aid.net_paid > ZERO
         && it.income_tax + cgt.tax < it.gift_aid.gross - it.gift_aid.net_paid
@@ -518,7 +595,7 @@ pub fn assemble(g: Gathered, p: &IncomeTaxParams) -> TaxLiability {
         );
     }
     warnings.push(
-        "England, Wales and Northern Ireland rates are used. Scottish income tax rates are not modelled."
+        "England, Wales and Northern Ireland rates are used. Scottish income tax rates are not modelled. Benefits in kind (P11D) are not included, and PAYE from payslips may include amounts collected for other years through the tax code."
             .to_string(),
     );
     let mut seen = std::collections::HashSet::new();
@@ -657,6 +734,15 @@ fn build_steps(
         None,
         StepKind::Subtotal,
     ));
+    if let Some(note) = &it.allowance_order_note {
+        steps.push(step(
+            "allowance_order",
+            "Order the personal allowance is applied",
+            None,
+            Some(note.clone()),
+            StepKind::Info,
+        ));
+    }
     steps.push(step(
         "taxable_income",
         "Taxable income after the personal allowance",
@@ -1203,6 +1289,97 @@ mod tests {
         ]);
         let l = assemble(g, &params_2025_26());
         assert!(l.warnings.iter().any(|w| w.contains("Gift Aid charge")));
+    }
+
+    #[test]
+    fn leftover_allowance_goes_to_dividends_when_that_is_cheaper() {
+        let r = compute_income_tax(&params_2025_26(), &inputs("0", "5000", "20000", "0"));
+        assert_eq!(r.personal_allowance.against_savings, ZERO);
+        assert_eq!(r.personal_allowance.against_dividends, d("12570"));
+        assert_eq!(r.taxable.dividends, d("7430"));
+        assert_eq!(r.income_tax, d("606.38"));
+        assert!(
+            r.allowance_order_note
+                .is_some_and(|n| n.contains("dividends before savings"))
+        );
+    }
+
+    #[test]
+    fn leftover_allowance_stays_on_savings_when_that_is_as_cheap() {
+        let r = compute_income_tax(&params_2025_26(), &inputs("10000", "8000", "0", "0"));
+        assert_eq!(r.personal_allowance.against_savings, d("2570"));
+        assert_eq!(r.allowance_order_note, None);
+    }
+
+    #[test]
+    fn the_allowance_order_is_a_computation_step() {
+        let g = gathered(vec![
+            item("savings", "5000", LiabilityTreatment::Savings),
+            item("dividends", "20000", LiabilityTreatment::Dividends),
+        ]);
+        let l = assemble(g, &params_2025_26());
+        assert!(l.steps.iter().any(|s| s.key == "allowance_order"));
+        assert_eq!(l.income_tax, d("606.38"));
+    }
+
+    #[test]
+    fn the_savings_allowance_stays_basic_at_exactly_the_basic_rate_limit() {
+        let at_limit = compute_income_tax(&params_2025_26(), &inputs("49270", "1000", "0", "0"));
+        let psa = |r: &IncomeTaxResult| {
+            r.slices
+                .iter()
+                .find(|s| s.band == SliceBand::PersonalSavings)
+                .map(|s| s.amount)
+        };
+        assert_eq!(at_limit.taxable.total, d("37700"));
+        assert_eq!(psa(&at_limit), Some(d("1000")));
+        let over = compute_income_tax(&params_2025_26(), &inputs("49270", "1001", "0", "0"));
+        assert_eq!(psa(&over), Some(d("500")));
+    }
+
+    #[test]
+    fn the_starting_rate_band_and_dividends_combine() {
+        let r = compute_income_tax(&params_2025_26(), &inputs("15000", "4000", "2000", "0"));
+        assert_eq!(
+            slice_tax(&r, SliceIncomeType::NonSavings, SliceBand::Basic),
+            d("486.00")
+        );
+        assert_eq!(
+            slice_tax(&r, SliceIncomeType::Savings, SliceBand::Basic),
+            d("86.00")
+        );
+        assert_eq!(
+            slice_tax(&r, SliceIncomeType::Dividends, SliceBand::Basic),
+            d("131.25")
+        );
+        assert_eq!(r.income_tax, d("703.25"));
+    }
+
+    #[test]
+    fn payments_on_account_are_required_at_exactly_the_threshold() {
+        let p = params_2025_26();
+        let at = payments_on_account(&p, d("1000"), ZERO, "2026-04-05");
+        assert!(at.required);
+        let under = payments_on_account(&p, d("999.99"), ZERO, "2026-04-05");
+        assert!(!under.required);
+        assert!(under.reason.contains("under 1,000.00"));
+    }
+
+    #[test]
+    fn payments_on_account_are_required_when_exactly_80_percent_was_taken_at_source() {
+        let p = params_2025_26();
+        let exactly = payments_on_account(&p, d("10000"), d("8000"), "2026-04-05");
+        assert!(exactly.required);
+        let more = payments_on_account(&p, d("10000"), d("8001"), "2026-04-05");
+        assert!(!more.required);
+        assert!(more.reason.starts_with("More than 80%"));
+    }
+
+    #[test]
+    fn the_class_2_warning_depends_on_the_year() {
+        assert!(class2_warning("2023-24").contains("3.45 a week"));
+        assert!(class2_warning("2024-25").contains("no longer compulsory"));
+        assert!(class2_warning("2025-26").contains("no longer compulsory"));
     }
 
     #[test]

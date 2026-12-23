@@ -196,17 +196,18 @@ pub fn gather(
         }
     }
 
+    let total_expenses: Decimal = summary
+        .self_employment
+        .iter()
+        .map(|se| se.total_expenses)
+        .sum();
+    let total_turnover: Decimal = summary.self_employment.iter().map(|se| se.turnover).sum();
+    let allowance_wins = total_expenses < TRADING_ALLOWANCE;
     let mut profit_total = ZERO;
     for se in &summary.self_employment {
         let id = se.source_id.as_str();
-        let used = se.total_expenses.max(TRADING_ALLOWANCE);
-        let profit = (se.turnover - used).max(ZERO);
+        let profit = (se.turnover - se.total_expenses).max(ZERO);
         profit_total += profit;
-        let note = if se.total_expenses >= TRADING_ALLOWANCE {
-            "Turnover less actual expenses"
-        } else {
-            "Turnover less the trading allowance, which beats actual expenses"
-        };
         items.push(item(
             format!("profit:{id}"),
             format!("Self-employment profit from {}", se.name),
@@ -214,12 +215,28 @@ pub fn gather(
             Some(id),
             profit,
             LiabilityTreatment::NonSavings,
-            Some(note),
+            Some("Turnover less actual expenses"),
         ));
         if se.turnover < se.total_expenses {
             warnings.push(format!(
                 "{} made a trading loss. It counts as 0 profit here and any loss relief is not applied.",
                 se.name
+            ));
+        }
+    }
+    if allowance_wins && !summary.self_employment.is_empty() {
+        let with_allowance = (total_turnover - TRADING_ALLOWANCE).max(ZERO);
+        let adjustment = with_allowance - profit_total;
+        profit_total = with_allowance;
+        if !adjustment.is_zero() {
+            items.push(item(
+                "trading_allowance".to_string(),
+                "Trading allowance instead of actual expenses".to_string(),
+                LiabilitySource::SelfEmployment,
+                None,
+                adjustment,
+                LiabilityTreatment::NonSavings,
+                Some("One trading allowance per person, shared across all businesses, replaces actual expenses"),
             ));
         }
     }

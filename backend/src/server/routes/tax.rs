@@ -11,7 +11,7 @@ use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::liability::params::{INCOME_KIND, ParamKind, def_for};
+use crate::liability::params::{INCOME_KIND, IncomeTaxParams, ParamKind, def_for};
 use crate::liability::types::TaxLiability;
 use crate::liability::{LiabilityError, compute_tax_liability};
 use crate::model::{PutTaxConfigPayload, PutTaxInputsPayload, TaxConfigEntry, TaxInputs};
@@ -166,6 +166,17 @@ pub async fn put_tax_config(
             rate: e.rate,
             updated_at: None,
         });
+    }
+
+    let carries_income = entries.iter().any(|e| e.kind == INCOME_KIND);
+    if let (true, Err(missing)) = (carries_income, IncomeTaxParams::resolve(&entries)) {
+        return Err(AppError::bad_request(
+            format!(
+                "an income tax PUT replaces the whole year, so it must carry every parameter; missing: {}",
+                missing.join(", ")
+            ),
+            "tax_config_incomplete",
+        ));
     }
 
     let written = {

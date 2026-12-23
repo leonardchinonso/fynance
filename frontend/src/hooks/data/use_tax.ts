@@ -56,19 +56,19 @@ export function useTaxSummary(
 
 /** One profile's self-assessment computation. Both inputs are hard, as for `useTaxSummary`. */
 export function useTaxLiability(
-  taxYear: string, profileId: string,
+  taxYear: string, profileId: string, enabled = true,
 ): [RemoteData<TaxLiability>, () => void] {
   return useQuery(() => api.getTaxLiability(taxYear, profileId), {
-    tag: "tax-liability", hard: [taxYear, profileId], soft: [],
+    tag: "tax-liability", hard: [taxYear, profileId], soft: [], enabled,
   })
 }
 
 /** The taxpayer's own figures for the year (tax withheld at source, payments on account). */
 export function useTaxInputs(
-  profileId: string, taxYear: string,
+  profileId: string, taxYear: string, enabled = true,
 ): [RemoteData<TaxInputs>, () => void] {
   return useQuery(() => api.getTaxInputs(profileId, taxYear), {
-    tag: "tax-inputs", hard: [profileId, taxYear], soft: [],
+    tag: "tax-inputs", hard: [profileId, taxYear], soft: [], enabled,
   })
 }
 
