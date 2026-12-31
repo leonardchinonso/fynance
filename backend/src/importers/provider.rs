@@ -3096,6 +3096,385 @@ impl LlmProvider for FallbackProvider {
     }
 }
 
+// ── AgyProvider (Antigravity CLI subscription) ────────────────────────────────
+
+/// RAII guard that removes a per-request temp directory containing financial files.
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyEnvelope {
+    status: Option<String>,
+    structured_output: Option<Value>,
+    response: Option<String>,
+    usage: Option<AgyUsage>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyUsage {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let base = std::path::Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    base.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn parse_agy_envelope(
+    stdout: &str,
+    tool_name: &str,
+    model: &str,
+    duration_ms: u64,
+) -> Result<ProviderCallResult, ProviderError> {
+    let trimmed = stdout.trim();
+    let envelope: AgyEnvelope = serde_json::from_str(trimmed)
+        .or_else(|_| {
+            let line = trimmed
+                .lines()
+                .rev()
+                .find(|l| l.trim_start().starts_with('{'))
+                .ok_or_else(|| {
+                    ProviderError::ResponseUnreadable(format!(
+                        "agy output was not JSON: {}",
+                        trimmed.chars().take(400).collect::<String>()
+                    ))
+                })?;
+            serde_json::from_str(line).map_err(|e| {
+                ProviderError::ResponseUnreadable(format!("failed to parse agy JSON envelope: {e}"))
+            })
+        })?;
+
+    if let Some(ref status) = envelope.status {
+        if !status.eq_ignore_ascii_case("SUCCESS") {
+            let detail = envelope
+                .error
+                .clone()
+                .or_else(|| envelope.response.clone())
+                .unwrap_or_else(|| format!("agy returned status {status}"));
+            let lower = detail.to_lowercase();
+            if lower.contains("auth") || lower.contains("login") || lower.contains("sign in") {
+                return Err(ProviderError::AuthRejected(detail));
+            }
+            return Err(ProviderError::UpstreamServerError {
+                status: 502,
+                body: detail,
+            });
+        }
+    }
+
+    let value = envelope
+        .structured_output
+        .or_else(|| {
+            envelope
+                .response
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
+        })
+        .ok_or_else(|| ProviderError::NoToolUse {
+            tool_name: tool_name.to_string(),
+        })?;
+
+    let usage = TokenUsage {
+        input_tokens: envelope.usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0),
+        output_tokens: envelope.usage.as_ref().and_then(|u| u.output_tokens).unwrap_or(0),
+    };
+
+    Ok(ProviderCallResult {
+        value,
+        usage,
+        model: model.to_string(),
+        duration_ms,
+        stop_reason: Some("end_turn".to_string()),
+        warnings: Vec::new(),
+    })
+}
+
+/// Calls the local Antigravity CLI (`agy -p --output-format json --json-schema`)
+/// using the user's existing signed-in Antigravity subscription.
+#[derive(Debug, Clone)]
+pub struct AgyProvider {
+    bin_path: std::path::PathBuf,
+    text_model: String,
+    pdf_model: String,
+    timeout_secs: u64,
+}
+
+impl AgyProvider {
+    pub fn from_env() -> Result<Self> {
+        let bin_path = match std::env::var("FYNANCE_AGY_BIN") {
+            Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v.trim()),
+            _ => {
+                let default_local = dirs::home_dir().map(|h| h.join(".local/bin/agy"));
+                match default_local {
+                    Some(p) if p.exists() => p,
+                    _ => std::path::PathBuf::from("agy"),
+                }
+            }
+        };
+
+        if bin_path.components().count() > 1 && !bin_path.exists() {
+            return Err(anyhow!(
+                "FYNANCE_AGY_BIN not found at '{}'. Install the Antigravity CLI or set FYNANCE_AGY_BIN.",
+                bin_path.display()
+            ));
+        }
+
+        let text_model = std::env::var("FYNANCE_AGY_TEXT_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "gemini-4-hydrogen-medium".to_string());
+        let pdf_model = std::env::var("FYNANCE_AGY_PDF_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "gemini-4-hydrogen-high".to_string());
+        let timeout_secs = std::env::var("FYNANCE_AGY_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(240);
+
+        Ok(Self {
+            bin_path,
+            text_model,
+            pdf_model,
+            timeout_secs,
+        })
+    }
+
+    async fn run_agy(
+        &self,
+        system_prompt: &str,
+        user_message: &str,
+        files: &[(String, String, Vec<u8>)],
+        tool_name: &str,
+        tool_schema: Value,
+        model: &str,
+    ) -> Result<ProviderCallResult, ProviderError> {
+        let start = Instant::now();
+        let temp_dir = std::env::temp_dir().join(format!("fynance-agy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).map_err(|e| {
+            ProviderError::Unreachable(format!("failed to create temp dir for agy: {e}"))
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&temp_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let _guard = TempDirGuard(temp_dir.clone());
+
+        let schema_path = temp_dir.join("schema.json");
+        let schema_bytes = serde_json::to_vec(&tool_schema).map_err(|e| {
+            ProviderError::ResponseUnreadable(format!("failed to serialize tool schema: {e}"))
+        })?;
+        std::fs::write(&schema_path, schema_bytes).map_err(|e| {
+            ProviderError::Unreachable(format!("failed to write agy schema.json: {e}"))
+        })?;
+
+        let mut attached_paths: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+        for (idx, (filename, mime, bytes)) in files.iter().enumerate() {
+            let safe = sanitize_filename(filename);
+            let file_path = temp_dir.join(format!("{idx}_{safe}"));
+            std::fs::write(&file_path, bytes).map_err(|e| {
+                ProviderError::Unreachable(format!("failed to stage file for agy: {e}"))
+            })?;
+            attached_paths.push((filename.clone(), mime.clone(), file_path));
+        }
+
+        let mut full_prompt = format!(
+            "You are acting as a structured data extraction backend for tool `{tool_name}`.
+             Follow the instructions below and return ONLY valid JSON conforming to the provided JSON schema.
+             Do NOT run shell commands, do NOT search the web, and do NOT modify any files.
+
+             === SYSTEM INSTRUCTIONS ===
+{system_prompt}
+
+             === USER INPUT ===
+{user_message}
+"
+        );
+
+        if !attached_paths.is_empty() {
+            full_prompt.push_str("
+=== ATTACHED FILES (read ONLY these using read_file) ===
+");
+            for (orig, mime, path) in &attached_paths {
+                full_prompt.push_str(&format!("- {orig} ({mime}): {}
+", path.display()));
+            }
+            full_prompt.push_str(
+                "
+Read every page of the attached PDF/image/text files with read_file so no rows are missed.
+",
+            );
+        }
+
+        // Guard against OS ARG_MAX on large CSV/text prompts.
+        let cli_prompt = if full_prompt.len() > 24_000 {
+            let prompt_path = temp_dir.join("prompt_input.txt");
+            std::fs::write(&prompt_path, full_prompt.as_bytes()).map_err(|e| {
+                ProviderError::Unreachable(format!("failed to write agy prompt file: {e}"))
+            })?;
+            format!(
+                "Read {} completely using read_file, follow all instructions and read any attached files listed in it,                  do NOT run shell commands or modify files, and return structured JSON matching the provided schema for `{tool_name}`.",
+                prompt_path.display()
+            )
+        } else {
+            full_prompt
+        };
+
+        tracing::info!(
+            provider = "agy",
+            model,
+            tool = tool_name,
+            files = attached_paths.len(),
+            "invoking agy CLI for structured extraction"
+        );
+
+        let mut cmd = tokio::process::Command::new(&self.bin_path);
+        cmd.arg("-p")
+            .arg(&cli_prompt)
+            .arg("--output-format")
+            .arg("json")
+            .arg("--json-schema")
+            .arg(&schema_path)
+            .arg("--add-dir")
+            .arg(&temp_dir)
+            .arg("--model")
+            .arg(model)
+            .arg("--disable-slash-commands")
+            .arg("--dangerously-skip-permissions")
+            .current_dir(&temp_dir)
+            .stdin(std::process::Stdio::null());
+
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(self.timeout_secs),
+            cmd.output(),
+        )
+        .await
+        .map_err(|_| {
+            ProviderError::Timeout(format!(
+                "agy CLI timed out after {}s for {tool_name}",
+                self.timeout_secs
+            ))
+        })?
+        .map_err(|e| {
+            ProviderError::Unreachable(format!(
+                "failed to spawn agy CLI at '{}': {e}",
+                self.bin_path.display()
+            ))
+        })?;
+
+        let duration_ms = start.elapsed().as_millis() as u64;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        if !output.status.success() {
+            let detail = if !stderr.trim().is_empty() {
+                stderr.trim().to_string()
+            } else {
+                stdout.trim().to_string()
+            };
+            let lower = detail.to_lowercase();
+            if lower.contains("auth") || lower.contains("login") || lower.contains("sign in") {
+                return Err(ProviderError::AuthRejected(detail));
+            }
+            return Err(ProviderError::UpstreamServerError {
+                status: 502,
+                body: format!("agy exited with {}: {detail}", output.status),
+            });
+        }
+
+        parse_agy_envelope(&stdout, tool_name, model, duration_ms)
+    }
+}
+
+#[async_trait]
+impl LlmProvider for AgyProvider {
+    async fn chat_with_tools(
+        &self,
+        system_prompt: &str,
+        user_message: &str,
+        tool_name: &str,
+        tool_schema: Value,
+        tier: ModelTier,
+        _agent_override: Option<Agent>,
+    ) -> Result<ProviderCallResult, ProviderError> {
+        let model = match tier {
+            ModelTier::Standard => &self.text_model,
+            ModelTier::Advanced => &self.pdf_model,
+        };
+        self.run_agy(system_prompt, user_message, &[], tool_name, tool_schema, model)
+            .await
+    }
+
+    async fn chat_with_pdf_and_tools(
+        &self,
+        system_prompt: &str,
+        pdf_bytes: &[u8],
+        text_supplement: &str,
+        tool_name: &str,
+        tool_schema: Value,
+        _agent_override: Option<Agent>,
+    ) -> Result<ProviderCallResult, ProviderError> {
+        let files = vec![(
+            "statement.pdf".to_string(),
+            "application/pdf".to_string(),
+            pdf_bytes.to_vec(),
+        )];
+        self.run_agy(
+            system_prompt,
+            text_supplement,
+            &files,
+            tool_name,
+            tool_schema,
+            &self.pdf_model,
+        )
+        .await
+    }
+
+    async fn chat_with_files_and_tools(
+        &self,
+        system_prompt: &str,
+        files: &[(String, String, Vec<u8>)],
+        text_supplement: &str,
+        tool_name: &str,
+        tool_schema: Value,
+        _agent_override: Option<Agent>,
+    ) -> Result<ProviderCallResult, ProviderError> {
+        self.run_agy(
+            system_prompt,
+            text_supplement,
+            files,
+            tool_name,
+            tool_schema,
+            &self.pdf_model,
+        )
+        .await
+    }
+
+    fn name(&self) -> &'static str {
+        "agy"
+    }
+}
+
+
 // ── Factory ───────────────────────────────────────────────────────────────────
 
 /// Create the configured LLM provider from environment variables, using the
@@ -3113,6 +3492,7 @@ pub fn create_provider() -> Result<Arc<dyn LlmProvider>> {
 /// - `"anthropic"` (default): credential chosen per `auth` (see below)
 /// - `"openai"`: requires `FYNANCE_OPENAI_API_KEY` unless `FYNANCE_OPENAI_BASE_URL` is set
 /// - `"gemini"`: requires `FYNANCE_GEMINI_API_KEY` or `GEMINI_API_KEY`
+/// - `"agy"`: uses the local signed-in Antigravity CLI (`~/.local/bin/agy`)
 ///
 /// # Anthropic credential selection
 /// - [`AuthSource::Auto`]: prefer the subscription OAuth token; when both it and
@@ -3128,10 +3508,11 @@ pub fn create_provider_with_auth(auth: AuthSource) -> Result<Arc<dyn LlmProvider
         "anthropic" => create_anthropic_provider(auth)?,
         "openai" => Arc::new(OpenAIProvider::from_env()?),
         "gemini" => Arc::new(GeminiProvider::from_env()?),
+        "agy" => Arc::new(AgyProvider::from_env()?),
         other => {
             return Err(anyhow!(
                 "Unknown FYNANCE_PARSE_PROVIDER value: '{}'. \
-                 Valid values are: anthropic, openai, gemini.",
+                 Valid values are: anthropic, openai, gemini, agy.",
                 other
             ));
         }
@@ -5793,5 +6174,62 @@ mod tests {
         acc.handle_event(&parsed);
         let result = acc.into_result("extract_unified").expect("tool input");
         assert_eq!(result.value["note"], json!("Café ☕"));
+    }
+
+
+    #[test]
+    fn test_parse_agy_envelope_structured_output() {
+        let raw = json!({
+            "status": "SUCCESS",
+            "structured_output": { "rows": [1, 2, 3] },
+            "response": "ignored",
+            "usage": { "input_tokens": 1200, "output_tokens": 45 }
+        })
+        .to_string();
+        let res = parse_agy_envelope(&raw, "parse_statement", "gemini-4-hydrogen-high", 1500)
+            .expect("should parse envelope");
+        assert_eq!(res.value, json!({ "rows": [1, 2, 3] }));
+        assert_eq!(res.usage.input_tokens, 1200);
+        assert_eq!(res.usage.output_tokens, 45);
+        assert_eq!(res.model, "gemini-4-hydrogen-high");
+        assert_eq!(res.duration_ms, 1500);
+    }
+
+    #[test]
+    fn test_parse_agy_envelope_response_fallback() {
+        let raw = json!({
+            "status": "SUCCESS",
+            "response": "{\"ok\": true}"
+        })
+        .to_string();
+        let res = parse_agy_envelope(&raw, "parse_statement", "gemini-4-hydrogen-medium", 250)
+            .expect("should parse response JSON fallback");
+        assert_eq!(res.value, json!({ "ok": true }));
+    }
+
+    #[test]
+    fn test_parse_agy_envelope_error_status() {
+        let raw = json!({
+            "status": "ERROR",
+            "error": "quota exceeded"
+        })
+        .to_string();
+        let err = parse_agy_envelope(&raw, "parse_statement", "m", 10).unwrap_err();
+        assert!(matches!(err, ProviderError::UpstreamServerError { .. }));
+    }
+
+    #[test]
+    fn test_create_provider_agy() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::set_var("FYNANCE_PARSE_PROVIDER", "agy");
+            std::env::remove_var("FYNANCE_AGY_BIN");
+        }
+        let res = create_provider();
+        unsafe {
+            std::env::remove_var("FYNANCE_PARSE_PROVIDER");
+        }
+        let provider = res.expect("agy provider should construct");
+        assert_eq!(provider.name(), "agy");
     }
 }
