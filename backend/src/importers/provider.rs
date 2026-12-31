@@ -3145,22 +3145,21 @@ fn parse_agy_envelope(
     duration_ms: u64,
 ) -> Result<ProviderCallResult, ProviderError> {
     let trimmed = stdout.trim();
-    let envelope: AgyEnvelope = serde_json::from_str(trimmed)
-        .or_else(|_| {
-            let line = trimmed
-                .lines()
-                .rev()
-                .find(|l| l.trim_start().starts_with('{'))
-                .ok_or_else(|| {
-                    ProviderError::ResponseUnreadable(format!(
-                        "agy output was not JSON: {}",
-                        trimmed.chars().take(400).collect::<String>()
-                    ))
-                })?;
-            serde_json::from_str(line).map_err(|e| {
-                ProviderError::ResponseUnreadable(format!("failed to parse agy JSON envelope: {e}"))
-            })
-        })?;
+    let envelope: AgyEnvelope = serde_json::from_str(trimmed).or_else(|_| {
+        let line = trimmed
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with('{'))
+            .ok_or_else(|| {
+                ProviderError::ResponseUnreadable(format!(
+                    "agy output was not JSON: {}",
+                    trimmed.chars().take(400).collect::<String>()
+                ))
+            })?;
+        serde_json::from_str(line).map_err(|e| {
+            ProviderError::ResponseUnreadable(format!("failed to parse agy JSON envelope: {e}"))
+        })
+    })?;
 
     if let Some(ref status) = envelope.status {
         if !status.eq_ignore_ascii_case("SUCCESS") {
@@ -3193,8 +3192,16 @@ fn parse_agy_envelope(
         })?;
 
     let usage = TokenUsage {
-        input_tokens: envelope.usage.as_ref().and_then(|u| u.input_tokens).unwrap_or(0),
-        output_tokens: envelope.usage.as_ref().and_then(|u| u.output_tokens).unwrap_or(0),
+        input_tokens: envelope
+            .usage
+            .as_ref()
+            .and_then(|u| u.input_tokens)
+            .unwrap_or(0),
+        output_tokens: envelope
+            .usage
+            .as_ref()
+            .and_then(|u| u.output_tokens)
+            .unwrap_or(0),
     };
 
     Ok(ProviderCallResult {
@@ -3298,30 +3305,22 @@ impl AgyProvider {
         }
 
         let mut full_prompt = format!(
-            "You are acting as a structured data extraction backend for tool `{tool_name}`.
-             Follow the instructions below and return ONLY valid JSON conforming to the provided JSON schema.
-             Do NOT run shell commands, do NOT search the web, and do NOT modify any files.
-
-             === SYSTEM INSTRUCTIONS ===
-{system_prompt}
-
-             === USER INPUT ===
-{user_message}
-"
+            "You are acting as a structured data extraction backend for tool `{tool_name}`.\n\
+             Follow the instructions below and return ONLY valid JSON conforming to the provided JSON schema.\n\
+             Do NOT run shell commands, do NOT search the web, and do NOT modify any files.\n\n\
+             === SYSTEM INSTRUCTIONS ===\n\
+             {system_prompt}\n\n\
+             === USER INPUT ===\n\
+             {user_message}\n"
         );
 
         if !attached_paths.is_empty() {
-            full_prompt.push_str("
-=== ATTACHED FILES (read ONLY these using read_file) ===
-");
+            full_prompt.push_str("\n=== ATTACHED FILES (read ONLY these using read_file) ===\n");
             for (orig, mime, path) in &attached_paths {
-                full_prompt.push_str(&format!("- {orig} ({mime}): {}
-", path.display()));
+                full_prompt.push_str(&format!("- {orig} ({mime}): {}\n", path.display()));
             }
             full_prompt.push_str(
-                "
-Read every page of the attached PDF/image/text files with read_file so no rows are missed.
-",
+                "\nRead every page of the attached PDF/image/text files with read_file so no rows are missed.\n",
             );
         }
 
@@ -3332,7 +3331,7 @@ Read every page of the attached PDF/image/text files with read_file so no rows a
                 ProviderError::Unreachable(format!("failed to write agy prompt file: {e}"))
             })?;
             format!(
-                "Read {} completely using read_file, follow all instructions and read any attached files listed in it,                  do NOT run shell commands or modify files, and return structured JSON matching the provided schema for `{tool_name}`.",
+                "Read {} completely using read_file, follow all instructions and read any attached files listed in it, do NOT run shell commands or modify files, and return structured JSON matching the provided schema for `{tool_name}`.",
                 prompt_path.display()
             )
         } else {
@@ -3420,8 +3419,15 @@ impl LlmProvider for AgyProvider {
             ModelTier::Standard => &self.text_model,
             ModelTier::Advanced => &self.pdf_model,
         };
-        self.run_agy(system_prompt, user_message, &[], tool_name, tool_schema, model)
-            .await
+        self.run_agy(
+            system_prompt,
+            user_message,
+            &[],
+            tool_name,
+            tool_schema,
+            model,
+        )
+        .await
     }
 
     async fn chat_with_pdf_and_tools(
@@ -3473,7 +3479,6 @@ impl LlmProvider for AgyProvider {
         "agy"
     }
 }
-
 
 // ── Factory ───────────────────────────────────────────────────────────────────
 
@@ -6175,7 +6180,6 @@ mod tests {
         let result = acc.into_result("extract_unified").expect("tool input");
         assert_eq!(result.value["note"], json!("Café ☕"));
     }
-
 
     #[test]
     fn test_parse_agy_envelope_structured_output() {
