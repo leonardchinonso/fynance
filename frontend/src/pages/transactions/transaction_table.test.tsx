@@ -71,11 +71,23 @@ describe("transaction notes", () => {
     expect(patchTransaction).toHaveBeenCalledWith("t1", { notes: "Birthday present" })
   })
 
+  it("clears a note when saved blank", async () => {
+    patchTransaction.mockResolvedValue({ ...row, notes: "" })
+    renderTable({ ...row, notes: "Old note" })
+    fireEvent.click(screen.getByRole("button", { name: "Edit note" }))
+    fireEvent.change(await screen.findByRole("textbox", { name: "Note" }), { target: { value: "  " } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    expect(await screen.findByRole("button", { name: "Add note" })).toBeInTheDocument()
+    expect(screen.queryByText("Old note", { selector: "p" })).not.toBeInTheDocument()
+    expect(patchTransaction).toHaveBeenCalledWith("t1", { notes: "" })
+  })
+
   it("keeps the editor open when the save fails", async () => {
     patchTransaction.mockRejectedValue(new Error("nope"))
     renderTable({ ...row, notes: "Old note" })
     fireEvent.click(screen.getByRole("button", { name: "Edit note" }))
     fireEvent.click(await screen.findByRole("button", { name: "Save" }))
     expect(await screen.findByText("Could not save the note.")).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: "Note" })).toHaveValue("Old note")
   })
 })

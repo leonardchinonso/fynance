@@ -239,6 +239,9 @@ function CategoryEditPopover({
   )
 }
 
+/** Same wording match the pension report uses to leave a transfer out of the allowance. */
+const marksTransferIn = (note: string) => /transfer[- ]in/i.test(note)
+
 /**
  * Inline note editor. The icon stays visible once a row has a note and only
  * shows on hover otherwise. Saving an empty box clears the note.
@@ -256,6 +259,8 @@ function NoteEditPopover({
   const [failed, setFailed] = useState(false)
 
   function handleOpenChange(next: boolean) {
+    // Stay open while saving so a failure is not lost.
+    if (!next && saving) return
     if (next) {
       setDraft(note ?? "")
       setFailed(false)
@@ -281,7 +286,7 @@ function NoteEditPopover({
         className={cn(
           "inline-flex shrink-0 items-center justify-center rounded-md p-1 cursor-pointer hover:bg-muted transition-opacity",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:opacity-100",
-          note ? "text-foreground" : "text-muted-foreground opacity-0 group-hover:opacity-100"
+          note ? "text-foreground" : "text-muted-foreground [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
         )}
       >
         <StickyNote className="h-3.5 w-3.5" />
@@ -293,8 +298,14 @@ function NoteEditPopover({
           placeholder="Add a note..."
           aria-label="Note"
           rows={4}
+          className="max-h-60"
           autoFocus
         />
+        {marksTransferIn(draft) !== marksTransferIn(note ?? "") && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            The words "transfer in" decide whether the pension report counts this as a contribution.
+          </p>
+        )}
         {failed && <p className="mt-1 text-xs text-destructive">Could not save the note.</p>}
         <div className="mt-2 flex justify-end">
           <Button size="sm" className="h-7 text-xs" disabled={saving} onClick={save}>
