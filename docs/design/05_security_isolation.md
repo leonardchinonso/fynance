@@ -235,7 +235,7 @@ Potential security enhancements for later phases, once the MVP is stable:
 | CORS from other origins | CORS limited to `localhost:<port>` |
 <!-- DEFERRED: | API key exposure | Env var or `chmod 600` config file; never logged or stored in DB | -->
 <!-- DEFERRED: | Raw transaction data sent to Claude | Only normalized descriptions, never amounts or dates | -->
-| Outbound network calls | None. The binary makes zero outbound calls. All AI happens in external agents. |
+| Outbound network calls | Only statement and document parsing, sent to the LLM provider the user has configured. Nothing else. |
 | Programmatic API access | Bearer token auth; tokens stored as SHA-256 hashes |
 | Single port for UI + API | One port serves the web UI and REST API. No need for multiple exposed ports. |
-| Telemetry | None. No outbound calls of any kind. |
+| Telemetry | None. |
