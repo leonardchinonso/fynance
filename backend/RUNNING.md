@@ -431,6 +431,11 @@ make dev-frontend
 
 The Vite dev server proxies all `/api/*` requests to the backend so the frontend can be developed with hot module replacement while talking to a real (or seeded) backend.
 
+### Keeping the dev server alive
+
+- Never pipe the dev server through a sink like `head`/`tail` (e.g. `cargo run -- serve | head -20`). When the sink exits it closes the pipe and the `fynance` process dies with it, which looks identical to a silent startup crash. Run it in the background into a log file and `grep` the log instead.
+- On Windows, a full `cargo test` or `cargo build` cannot relink `backend/target/debug/fynance.exe` while a `cargo run -- serve` instance is using it ("failed to remove file"). While the server is up, validate with `cargo clippy` and `cargo test --lib` (neither relinks the running binary) and restart the server only at deliberate checkpoints.
+
 ### Adjusting the LLM import prompt
 
 The system prompt is pinned in the repo at `backend/config/prompts/statement_parser.txt` and embedded at compile time via `include_str!`. To change it:
